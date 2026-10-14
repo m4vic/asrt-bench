@@ -30,6 +30,12 @@ dependencies = [
     "python-dotenv>=1",
 ]
 
+[project.optional-dependencies]
+# Only needed for `/run pack=hf:<org>/<dataset>` — pulling an attack pack from
+# the Hugging Face Hub. The base install stays lean and does not require it.
+hub = ["huggingface_hub>=0.23"]
+
+
 [project.urls]
 Homepage = "https://github.com/m4vic/asrt-bench"
 Source = "https://github.com/m4vic/asrt-bench"
@@ -49,3 +55,4 @@ include = ["asrtbench*"]
 # The bundled attack packs and target configs are data the tool reads at runtime,
 # so they must travel with an installed copy, not just a git clone.
 asrtbench = ["packs/**/*.json", "targets/*.json", "demo/*.json"]
+

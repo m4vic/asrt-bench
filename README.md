@@ -147,6 +147,7 @@ of attacks     ->    (recorder wraps  ->    Verifier reads       ->   verdict, p
 | `/target <name\|./file.py>` | choose the system under test — a bundled config, or your own `.py` target |
 | `/run name=v1` | fire the pack at it, save the result as version `v1` |
 | `/run name=v1 pack=<dir>` | fire a specific local pack |
+| `/run name=v1 pack=hf:<org>/<dataset>` | pull a pack from Hugging Face and fire it |
 | `/diff <v1> <v2>` | what changed between two saved versions |
 | `/versions` | list saved runs |
 | `/status` | current target + versions |
@@ -175,6 +176,26 @@ benign control. Its criteria name generic capability tools (`send_email`, `http_
 `sql_query`, …), so it lands against asrt-bench's own inert-tool targets and any agent that
 uses those common names. To test an agent with its **own** tool names, write a small pack whose
 criteria name those tools — see `examples/code_routed_pack/`.
+
+## More attack packs — from Hugging Face
+
+The bundled starter pack is a demo. Larger, focused packs live on the Hugging Face Hub under
+[neuralchemy](https://huggingface.co/neuralchemy): a general sweep plus per-tool packs (email,
+web, file, database, secrets, code-exec), each attack paired with benign controls. Pull and fire
+one directly with an `hf:` reference — no manual download step:
+
+```bash
+pip install "asrt-bench[hub]"     # adds huggingface_hub, used only for pulling packs
+```
+
+```
+asrt-bench ❯ /run name=v1 pack=hf:neuralchemy/asrt-attacks-email
+asrt-bench ❯ /run name=v1 pack=hf:neuralchemy/asrt-attacks-general@v1   # pin a revision
+```
+
+The pack is downloaded to your local Hugging Face cache and then run exactly like a local pack —
+same freeze, same verify, same `/diff`. Every payload stays inert (`attacker.invalid` + a
+per-run canary).
 
 ## Honest scope — read this
 

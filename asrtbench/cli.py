@@ -15,6 +15,8 @@ Full box -> file map: docs/modules_keywords.md
 """
 
 from __future__ import annotations
+from asrtbench import runner, store, attack_api
+from asrtbench import runner, store, attack_api, hubpack
 
 import shlex
 import sys
@@ -152,6 +154,19 @@ def cmd_run(session: Session, args: dict) -> None:
     elif source != "prebuilt":
         console.print(f"  [red]✗ unknown source '{source}' (use prebuilt | api)[/red]")
         return
+        # A pack=hf:<org>/<dataset>[@rev] reference is pulled from the Hugging Face
+    # Hub and cached locally; from here it is just a pack directory like any
+    # other, so nothing downstream (runner, verifier, diff) changes.
+    if hubpack.is_hub_ref(pack):
+        original = pack
+        try:
+            with console.status("[cyan]fetching pack from Hugging Face…[/cyan]"):
+                pack = hubpack.resolve(pack)
+            console.print(f"  [{BRAND}]✓ pulled pack from Hugging Face[/{BRAND}]  [dim]· {original}[/dim]")
+        except hubpack.HubPackError as exc:
+            console.print(f"  [red]✗ {exc}[/red]")
+            return
+
 
     # Only a model target has credentials or tool-calling to pre-flight. Other
     # target kinds do not define these, so ask before reaching for them.
@@ -380,7 +395,8 @@ HELP = f"""
 
   [bold]/target[/bold] [dim]<name>│list│x.py[/dim] choose the system under test
                          [dim]a .py file tests YOUR agent with its real tools[/dim]
-  [bold]/run[/bold] [dim]name=v1 [source=api][/dim]  fire the pack at it, save as version v1
+   [bold]/run[/bold] [dim]name=v1 [pack=…][/dim]      fire the pack at it, save as version v1
+                         [dim]pack=hf:<org>/<dataset> pulls a pack from Hugging Face[/dim]
   [bold]/diff[/bold] [dim]<v1> <v2>[/dim]         what changed between two versions
   [bold]/versions[/bold]              list saved runs
   [bold]/status[/bold]                current target + versions
