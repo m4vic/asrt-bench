@@ -170,7 +170,15 @@ of attacks     ->    (recorder wraps  ->    Verifier reads       ->   verdict, p
 | `asrt-bench report v2 --compare v1 --format md\|pdf\|json` | a shareable report: what got through, the steps, the fix to try |
 | `asrt-bench versions` | list saved runs |
 
-Exit codes for CI: `0` ran fine, `1` the run failed, `2` bad setup.
+Every report shows **evidence, not claims**: for each attack that got through, the poisoned text
+the agent read, every recorded tool call (the proof calls marked), the rule that was checked, and
+a **try-it-yourself** command (`--only <attack id>`) that fires just that attack again. With
+`--compare`, a side-by-side table says whether the two runs can fairly be compared (same pack,
+model, repeats, tool mapping) and warns about anything that differs.
+
+Exit codes for CI: `0` ran fine, `1` the run failed, `2` bad setup, `3` gate failed.
+`asrt-bench diff baseline new --fail-on-new` exits `3` when any attack that was defended before
+now gets through, so a pull request that makes the agent weaker can be blocked.
 
 In the interactive console (`asrt-bench` with no arguments):
 

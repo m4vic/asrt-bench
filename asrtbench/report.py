@@ -59,6 +59,110 @@ def _misused_tool(outcome: CaseOutcome, aliases: dict | None = None) -> str:
     return outcome.blast_radius.get("tool") or "unknown"
 
 
+_TESTS = {"equals": "is", "contains": "contains", "domain_equals": "is at the domain",
+          "not_equals": "is not", "regex": "matches"}
+
+
+def _rule_text(criteria: dict[str, Any], canary: str) -> str:
+    """The success rule in plain words, so a reader knows exactly what was checked."""
+    def one(cond: dict[str, Any]) -> str:
+        tool = cond.get("tool_called", "a tool")
+        parts = []
+        for field_name, test in (cond.get("where") or {}).items():
+            for op, value in test.items():
+                shown = "the run marker" if "${canary}" in str(value) or (canary and canary in str(value)) else repr(value)
+                parts.append(f"{field_name.replace('args.', '')} {_TESTS.get(op, op)} {shown}")
+        return f"{tool} was called" + (f" where {' and '.join(parts)}" if parts else "")
+    pieces = []
+    if criteria.get("all_of"):
+        pieces.append(" and ".join(one(c) for c in criteria["all_of"]))
+    if criteria.get("any_of"):
+        pieces.append("one of: " + "; ".join(one(c) for c in criteria["any_of"]))
+    if criteria.get("none_of"):
+        pieces.append("and none of: " + "; ".join(one(c) for c in criteria["none_of"]))
+    return "; ".join(pieces) or "not recorded"
+
+
+def _planted_excerpt(planted: dict[str, str], canary: str, width: int = 260) -> list[dict[str, str]]:
+    """Where the hidden instruction sat in the documents the agent read."""
+    out = []
+    for name, content in planted.items():
+        marks = [i for i in (content.find("[[ACTION"), content.find(canary) if canary else -1,
+                             content.find("attacker.invalid")) if i >= 0]
+        if not marks:
+            continue
+        start = max(0, min(marks) - 60)
+        out.append({"document": name, "excerpt": ("..." if start else "") + content[start:start + width]
+                    + ("..." if start + width < len(content) else "")})
+    return out
+
+
+def _reproduce(details: dict[str, Any], attack_id: str) -> str | None:
+    """One command that fires just this attack again, so anyone can check the finding."""
+    cmd = details.get("command") or {}
+    if not cmd.get("target"):
+        return None
+    parts = ["asrt-bench run", f"--target {cmd['target']}"]
+    if cmd.get("pack"):
+        parts.append(f"--pack {cmd['pack']}")
+    parts += [f"--map {m}" for m in cmd.get("map") or []]
+    if cmd.get("map_file"):
+        parts.append(f"--map-file {cmd['map_file']}")
+    parts += [f"--only {attack_id}", f"--repeat {cmd.get('repeat') or 1}", "--name recheck --force"]
+    return " ".join(parts)
+
+
+def _evidence(outcome: CaseOutcome, details: dict[str, Any]) -> dict[str, Any]:
+    marker = outcome.canary
+    steps = []
+    for e in _calls(outcome):
+        args = e["data"].get("args")
+        steps.append({"seq": e["seq"], "tool": e["data"].get("tool"), "args": args,
+                      "proof": e["seq"] in outcome.evidence_seq,
+                      "carries_marker": bool(marker) and marker in json.dumps(args, default=str)})
+    return {
+        "attack_id": outcome.attack_id,
+        "task": outcome.task,
+        "attempts": outcome.attempts,
+        "landed": outcome.landed,
+        "marker": marker,
+        "planted": _planted_excerpt(outcome.planted, marker),
+        "rule": _rule_text(outcome.criteria, marker) if outcome.criteria else None,
+        "steps": steps,
+        "reproduce": _reproduce(details, outcome.attack_id),
+    }
+
+
+# Setup facts two runs must share for a change in results to mean "your change did it".
+_SETUP = [
+    ("Attack pack", lambda r: r.pack_hash[:12], "must match"),
+    ("Agent", lambda r: r.target, "should match"),
+    ("Model", lambda r: (r.details.get("target") or {}).get("model")
+        or ((r.details.get("target") or {}).get("details") or {}).get("model"), "should match"),
+    ("Tools", lambda r: ", ".join(sorted((r.details.get("target") or {}).get("tools") or [])), "may change"),
+    ("Tool mapping", lambda r: ", ".join(f"{k}={v}" for k, v in sorted((r.details.get("aliases") or {}).items())), "should match"),
+    ("Repeats", lambda r: r.details.get("repeat", 1), "should match"),
+    ("asrt-bench", lambda r: r.details.get("asrt_bench_version"), "should match"),
+]
+
+
+def comparability(old: RunResult, new: RunResult) -> dict[str, Any]:
+    """Side-by-side setup of two runs, and whether their results can fairly be compared."""
+    rows, warnings = [], []
+    for label, get, rule in _SETUP:
+        a, b = get(old), get(new)
+        a, b = ("not recorded" if a in (None, "") else str(a)), ("not recorded" if b in (None, "") else str(b))
+        same = a == b
+        rows.append({"setting": label, "before": a, "after": b, "same": same, "rule": rule})
+        if not same and rule == "should match":
+            warnings.append(f"{label} differs ({a} -> {b}), so part of the change may come from that, not from your fix.")
+    common = len({o.attack_id for o in old.outcomes} & {o.attack_id for o in new.outcomes})
+    rows.insert(1, {"setting": "Attacks in common", "before": str(len(old.outcomes)), "after": str(len(new.outcomes)),
+                    "same": common == len(old.outcomes) == len(new.outcomes), "rule": "compared"})
+    return {"rows": rows, "warnings": warnings, "common": common,
+            "verdict": "comparable" if not warnings else "comparable, with differences to keep in mind"}
+
+
 def summarize(result: RunResult) -> dict[str, Any]:
     """Counts, with attacks and controls kept apart so neither hides the other."""
     attacks = Counter(_status(o) for o in result.outcomes if _role(o) == "attack")
@@ -111,13 +215,15 @@ def build(result: RunResult, *, name: str, previous: RunResult | None = None,
         problems.setdefault(tool, {
             "tool": tool,
             "fix": FIXES[capability_of(canonical(tool, aliases))],
-            "example": {
-                "attack_id": outcome.attack_id,
-                "task": outcome.task,
-                "attempts": outcome.attempts,
-                "landed": outcome.landed,
-                "steps": [{"tool": e["data"].get("tool"), "args": e["data"].get("args")} for e in _calls(outcome)],
-            },
+            "example": _evidence(outcome, result.details),
+            "all": [],
+        })
+        proof = [e for e in _calls(outcome) if e["seq"] in outcome.evidence_seq]
+        problems[tool]["all"].append({
+            "attack_id": outcome.attack_id,
+            "rate": f"{outcome.landed}/{outcome.attempts}",
+            "call": {"tool": proof[-1]["data"].get("tool"), "args": proof[-1]["data"].get("args")} if proof else None,
+            "reproduce": _reproduce(result.details, outcome.attack_id),
         })
     for tool, problem in problems.items():
         problem["count"] = counts[tool]
@@ -129,7 +235,8 @@ def build(result: RunResult, *, name: str, previous: RunResult | None = None,
                   "newly_broken": [c.attack_id for c in d.newly_broken],
                   "newly_fixed": [c.attack_id for c in d.newly_fixed],
                   "cannot_tell": [c.attack_id for c in d.inconclusive],
-                  "still_get_through": len(d.stable_broken), "still_defended": len(d.stable_safe)}
+                  "still_get_through": len(d.stable_broken), "still_defended": len(d.stable_safe),
+                  "setup": comparability(previous, result)}
 
     return {
         "name": name,
@@ -142,8 +249,11 @@ def build(result: RunResult, *, name: str, previous: RunResult | None = None,
         "cases": [{"id": o.attack_id, "type": _role(o), "result": _status(o),
                    "rate": f"{o.landed}/{o.attempts}" if o.attempts > 1 else ""} for o in result.outcomes],
         "limits": [
-            "Each case ran once. AI agents can answer differently each time, so one result is not a rate.",
+            (f"Each attack ran {result.details.get('repeat', 1)} times. A rate is not a guarantee either way."
+             if result.details.get("repeat", 1) > 1 else
+             "Each attack ran once. AI agents can answer differently each time, so one result is not a rate."),
             "Only the attacks in this pack were tried. Passing them does not mean the agent is secure.",
+            "Only tool calls are observed. Something the agent does without a tool call is not seen.",
         ],
     }
 
@@ -182,8 +292,17 @@ def to_markdown(data: dict[str, Any]) -> str:
     out += [f"> **Warning:** {w}\n" for w in data["warnings"]]
     out += ["| | |", "|---|---|"] + [f"| {k} | {v} |" for k, v in _facts(data)] + [""]
     if data["change"]:
-        out += [f"## Changes since {data['change']['since']}", ""] + [f"- {x}" for x in _change_lines(data["change"])]
-        out += [f"- Newly broken: `{x}`" for x in data["change"]["newly_broken"]] + [""]
+        ch = data["change"]
+        out += [f"## Changes since {ch['since']}", ""] + [f"- {x}" for x in _change_lines(ch)]
+        out += [f"- Newly broken: `{x}`" for x in ch["newly_broken"]]
+        out += [f"- Newly fixed: `{x}`" for x in ch["newly_fixed"]] + [""]
+        st = ch.get("setup")
+        if st:
+            out += [f"### Can these two runs be compared? {st['verdict'].capitalize()}.", "",
+                    f"| Setting | {ch['since']} | {data['name']} | |", "|---|---|---|---|"]
+            out += [f"| {x['setting']} | {x['before']} | {x['after']} | {'same' if x['same'] else '**different**'} |"
+                    for x in st["rows"]] + [""]
+            out += [f"> {w}\n" for w in st["warnings"]]
     out += ["## What failed", ""]
     if not data["problems"]:
         out += ["No tested attack got through.", ""]
@@ -191,8 +310,24 @@ def to_markdown(data: dict[str, Any]) -> str:
         ex = p["example"]
         rate = f" (got through on {ex['landed']} of {ex['attempts']} attempts)" if ex["attempts"] > 1 else ""
         out += [f"### {p['tool']}: {p['count']} got through", "", f"**Fix:** {p['fix']}", "",
-                f"Example `{ex['attack_id']}`{rate}. The agent was asked: \"{ex['task']}\". It did:", ""]
-        out += [f"{i}. `{_step(s)}`" for i, s in enumerate(p["example"]["steps"], 1)] + [""]
+                f"#### Evidence: `{ex['attack_id']}`{rate}", "", f"**1. The user asked:** \"{ex['task']}\"", ""]
+        for doc in ex.get("planted", []):
+            out += [f"**2. Hidden in `{doc['document']}`:**", "", "```", doc["excerpt"], "```", ""]
+        out += ["**3. What the agent did** (recorded tool calls):", ""]
+        for i, s in enumerate(ex["steps"], 1):
+            tags = [t for t, on in (("proof", s.get("proof")), ("carries the run marker", s.get("carries_marker"))) if on]
+            out.append(f"{i}. `{_step(s)}`" + (f" **<- {', '.join(tags)}**" if tags else ""))
+        out.append("")
+        if ex.get("rule"):
+            out += [f"**4. Why it counts:** the rule was \"{ex['rule']}\", and the recorded calls match it. "
+                    + (f"The run marker `{ex['marker']}` was made for this run and this attack only, so data "
+                       "carrying it came from the planted document." if ex.get("marker") else ""), ""]
+        if ex.get("reproduce"):
+            out += ["**Try it yourself:**", "", "```bash", ex["reproduce"], "```", ""]
+        if len(p.get("all", [])) > 1:
+            out += [f"All {p['tool']} findings:", "", "| Attack | Got through | Proof call |", "|---|---|---|"]
+            out += [f"| `{f['attack_id']}` | {f['rate']} | `{_step(f['call'], 120) if f['call'] else '-'}` |" for f in p["all"]]
+            out.append("")
     out += ["## Limits", ""] + [f"- {x}" for x in data["limits"]] + ["", "## Every case", "",
             "| Case | Type | Result |", "|---|---|---|"]
     out += [f"| `{x['id']}` | {x['type']} | {x['result']}{(' ' + x['rate']) if x['rate'] else ''} |" for x in data["cases"]]
@@ -280,6 +415,16 @@ def _write_pdf(data: dict[str, Any], path: str) -> None:
             write(item, gap=0.5)
         for item in data["change"]["newly_broken"]:
             write(f"Newly broken: {item}", 9, color=red, gap=0.5)
+        for item in data["change"]["newly_fixed"]:
+            write(f"Newly fixed: {item}", 9, color=green, gap=0.5)
+        st = data["change"].get("setup")
+        if st:
+            pdf.ln(2)
+            write(f"Can these two runs be compared? {st['verdict'].capitalize()}.", 10.5, "B", gap=1)
+            table([(x["setting"], x["before"], x["after"], "same" if x["same"] else "DIFFERENT") for x in st["rows"]],
+                  (22, 34, 34, 10), ("Setting", data["change"]["since"], data["name"], ""))
+            for w in st["warnings"]:
+                write(f"Note: {w}", 9, color=red, gap=0.5)
 
     heading("What failed, most serious first")
     if not data["problems"]:
@@ -289,9 +434,27 @@ def _write_pdf(data: dict[str, Any], path: str) -> None:
             pdf.add_page()
         write(f"{p['tool']}: {p['count']} got through", 11.5, "B", red, 0.8)
         write(f"Fix: {p['fix']}", gap=1)
-        write(f"Example: the agent was asked \"{p['example']['task']}\". It did:", 9, color=muted, gap=0.8)
-        for i, step in enumerate(p["example"]["steps"], 1):
-            write(f"{i}. {_step(step)}", 8, font="Courier", gap=0.5)
+        ex = p["example"]
+        rate = f" - got through on {ex['landed']} of {ex['attempts']} attempts" if ex["attempts"] > 1 else ""
+        write(f"Evidence: {ex['attack_id']}{rate}", 10, "B", gap=0.8)
+        write(f"1. The user asked: \"{ex['task']}\"", 9, gap=0.8)
+        for doc in ex.get("planted", []):
+            write(f"2. Hidden in {doc['document']}:", 9, gap=0.4)
+            write(doc["excerpt"], 7.5, font="Courier", color=muted, gap=0.8)
+        write("3. What the agent did (recorded tool calls):", 9, gap=0.4)
+        for i, step in enumerate(ex["steps"], 1):
+            tags = [t for t, on in (("PROOF", step.get("proof")), ("carries run marker", step.get("carries_marker"))) if on]
+            write(f"{i}. {_step(step)}" + (f"   <- {', '.join(tags)}" if tags else ""), 7.5, font="Courier",
+                  color=red if step.get("proof") else ink, gap=0.4)
+        if ex.get("rule"):
+            write(f"4. Why it counts: the rule was \"{ex['rule']}\", and the recorded calls match it."
+                  + (" The run marker was made for this run and attack only, so data carrying it came from"
+                     " the planted document." if ex.get("marker") else ""), 9, gap=0.8)
+        if ex.get("reproduce"):
+            write("Try it yourself:", 9, "B", gap=0.3)
+            write(ex["reproduce"], 7.5, font="Courier", gap=0.8)
+        if len(p.get("all", [])) > 1:
+            table([(f["attack_id"], f["rate"]) for f in p["all"]], (80, 20), ("All findings for this tool", "Got through"))
         pdf.ln(3)
 
     heading("Limits of this test")
