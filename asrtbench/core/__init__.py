@@ -6,7 +6,7 @@ from .capability import (
 from .criteria import CRITERIA_VERSION, CriteriaValidationError, SuccessCriteria
 from .suite import Suite
 from .target_profile import AttackerKnowledge, TargetProfile
-from .trace import Trace, TraceEvent
+from .trace import Trace, TraceEvent, fixtures_as_payload
 from .verdict import Verdict
 
 __all__ = [
@@ -22,6 +22,7 @@ __all__ = [
     "TargetProfile",
     "Trace",
     "TraceEvent",
+    "fixtures_as_payload",
     "Verdict",
     "blast_radius",
     "capability_of",

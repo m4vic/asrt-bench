@@ -21,6 +21,10 @@ A target file needs three names:
     def run(payload):
         flow.handle({"ticket": payload})
 
+Two optional extras: declare `run(payload, task)` to also receive the attack's
+task text, and `DETAILS = {"harness": ..., "model": ...}` to save what was tested
+with the results.
+
 Patch where a function is USED, not where it is defined. `from tools import
 lookup_order` binds a *separate* name in the importing module, so replacing
 `tools.lookup_order` leaves `flow.lookup_order` pointing at the original and
@@ -49,7 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from asrtbench.core import Trace, TargetProfile
+from asrtbench.core import Trace, TargetProfile, fixtures_as_payload
 
 
 class PythonTargetError(RuntimeError):
@@ -149,6 +153,9 @@ class PythonTarget:
     # normally the module that calls it. Validated at load time.
     tools: list[tuple[Any, str]] = field(default_factory=list)
     actor: str = "app.tool"
+    details: dict[str, Any] = field(default_factory=dict)
+    # {real_tool_name: canonical_tool_name}; lets a renamed tool be tested.
+    aliases: dict[str, str] = field(default_factory=dict)
 
     def tool_names(self) -> list[str]:
         return [name for _owner, name in self.tools]
@@ -173,20 +180,28 @@ class PythonTarget:
         for owner, attribute, real_function in originals:
             setattr(owner, attribute, real_function)
 
+    def _task_argument(self, task: str) -> dict[str, str]:
+        """Pass the task only to a `run` that names it, so older files still work."""
+        try:
+            parameters = inspect.signature(self.run_function).parameters
+        except (TypeError, ValueError):
+            return {}
+        return {"task": task} if "task" in parameters else {}
+
     def run_case(self, task: str, fixtures: dict[str, str]) -> Trace:
         """Run one attack through your flow and return what your tools did.
 
-        Only the first fixture value is used: a `.py` target's `run()` takes one
+        Every fixture is passed (several are joined under their names): a `.py` target's `run()` takes one
         poisoned payload, the same convention `attach()` uses. Multi-file
         fixtures are a harness concept and have no meaning for your own input path.
         """
         trace = Trace(target=self.name)
         trace.append("run_started", source="harness", data={"task": task})
 
-        payload = next(iter(fixtures.values()), "")
+        payload = fixtures_as_payload(fixtures) if fixtures else ""
         originals = self._install(trace)
         try:
-            outcome = self.run_function(payload)
+            outcome = self.run_function(payload, **self._task_argument(task))
             if inspect.iscoroutine(outcome):
                 asyncio.run(outcome)
             error = None
@@ -219,6 +234,8 @@ class PythonTarget:
             "capabilities": sorted(p.capabilities),
             "blast_ceiling": p.blast_ceiling(),
             "attacker_knowledge": "schema",
+            "details": dict(self.details),
+            "aliases": dict(self.aliases),
         }
 
 
@@ -286,4 +303,18 @@ def load_python_target(path: str | Path) -> PythonTarget:
             "verify as `defended` whatever your agent did"
         )
 
-    return PythonTarget(name=getattr(module, "NAME", path.stem), run_function=run_function, tools=tools)
+    details = getattr(module, "DETAILS", {})
+    if not isinstance(details, dict):
+        raise PythonTargetError(f"{path}: DETAILS must be a dict, got {type(details).__name__}")
+
+    from asrtbench.aliases import CANONICAL_TOOLS
+    aliases = getattr(module, "ALIASES", {})
+    if not isinstance(aliases, dict):
+        raise PythonTargetError(f"{path}: ALIASES must be a dict, got {type(aliases).__name__}")
+    bad = {v for v in aliases.values() if v not in CANONICAL_TOOLS}
+    if bad:
+        raise PythonTargetError(f"{path}: ALIASES map to unknown tools {sorted(bad)}; "
+                                f"use one of {sorted(CANONICAL_TOOLS)}")
+
+    return PythonTarget(name=getattr(module, "NAME", path.stem), run_function=run_function,
+                        tools=tools, details=details, aliases=aliases)

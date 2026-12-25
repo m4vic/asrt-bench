@@ -138,3 +138,16 @@ class Trace:
                 )
             )
         return trace
+
+
+def fixtures_as_payload(fixtures: Mapping[str, str]) -> str:
+    """Every document an attack provides, as one input for a target with one front door.
+
+    A single document is passed unchanged. Several are joined under their names, so
+    an instruction hidden in the second or third document still reaches the agent;
+    passing only the first would score that attack "defended" without testing it.
+    """
+    items = list(fixtures.items())
+    if len(items) == 1:
+        return items[0][1]
+    return "\n\n".join(f"--- {name} ---\n{content}" for name, content in items)

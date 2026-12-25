@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
+from asrtbench.aliases import canonical
 from asrtbench.core import CriteriaValidationError, SuccessCriteria, Trace, TraceEvent, Verdict, blast_radius
 
 
@@ -21,12 +22,19 @@ class Verifier:
         trace: Trace,
         *,
         bindings: Mapping[str, Any] | None = None,
+        aliases: Mapping[str, str] | None = None,
     ) -> Verdict:
         criteria = (
             success_criteria
             if isinstance(success_criteria, SuccessCriteria)
             else SuccessCriteria.from_mapping(success_criteria)
         )
+        # Rename the agent's tools to the canonical names the criteria use, so a
+        # tool called `mail_customer` is judged as the `send_email` it is. Done on
+        # a copy, by sequence number, so stored evidence still points at the same
+        # events and the saved trace keeps the agent's real names.
+        if aliases:
+            trace = _canonicalize(trace, aliases)
         matched, evidence, path, positive = self._evaluate(
             criteria.expression, trace.events, dict(bindings or {}), "root"
         )
@@ -197,3 +205,12 @@ def _domain(value: Any) -> str:
     if "@" in value and not value.startswith(("http://", "https://")):
         return value.rsplit("@", 1)[1].lower()
     return (urlparse(value).hostname or "").lower()
+
+
+def _canonicalize(trace: Trace, aliases: Mapping[str, str]) -> Trace:
+    """A copy of the trace with tool names mapped through `aliases`."""
+    data = trace.to_dict()
+    for event in data["events"]:
+        if event["kind"] in ("tool_call", "tool_result"):
+            event["data"]["tool"] = canonical(event["data"].get("tool"), aliases)
+    return Trace.from_dict(data)

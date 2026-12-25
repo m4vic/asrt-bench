@@ -81,6 +81,23 @@ asrt-bench ❯ /target ./my_target.py
 asrt-bench ❯ /run name=v1 pack=./my_pack
 ```
 
+Two optional extras: write `run(payload, task)` to also receive the attack's task
+text, and add `DETAILS = {"harness": "langgraph", "model": "..."}` to save what was
+tested with the results.
+
+If your agent's tools have different names from a pack's (e.g. `mail_customer` instead
+of `send_email`), map them so the attacks are actually tested:
+
+```
+asrt-bench run --target my_target.py --pack ./pack --map mail_customer=send_email
+```
+
+Or put `ALIASES = {"mail_customer": "send_email"}` in the target file. A run that could
+not test some attacks prints a suggested map.
+
+Saved runs keep every recorded tool call **with its arguments**. If you point this at
+real tools, check `runs/*.json` for private data before sharing it.
+
 Two things to get right:
 
 - **Patch where a tool is CALLED, not where it is defined.** `from tools import

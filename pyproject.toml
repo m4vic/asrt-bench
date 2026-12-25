@@ -34,6 +34,11 @@ dependencies = [
 # Only needed for `/run pack=hf:<org>/<dataset>` — pulling an attack pack from
 # the Hugging Face Hub. The base install stays lean and does not require it.
 hub = ["huggingface_hub>=0.23"]
+# Only needed for `/target <mcp-config>.json` — driving a live MCP server as the
+# system under test. Not required for any other target type.
+mcp = ["mcp>=1.0"]
+# Only needed for `asrt-bench report --format pdf`.
+pdf = ["fpdf2>=2.7"]
 
 
 [project.urls]
