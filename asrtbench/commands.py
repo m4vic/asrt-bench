@@ -26,7 +26,7 @@ from asrtbench import hubpack, report, runner, store
 from asrtbench.diff import IncomparableRuns, compare
 from asrtbench.target import load_target
 
-OK, RUN_FAILED, BAD_SETUP = 0, 1, 2
+OK, RUN_FAILED, BAD_SETUP, GATE_FAILED = 0, 1, 2, 3
 
 
 class SetupError(Exception):
@@ -130,16 +130,21 @@ def _diff(args: argparse.Namespace) -> int:
                          baseline_name=args.old, candidate_name=args.new)
     except IncomparableRuns as exc:
         raise SetupError(str(exc)) from exc
+    # --fail-on-new turns diff into a release gate: exit 3 when any attack that was
+    # defended before now gets through, so CI can block the change.
+    gate = GATE_FAILED if args.fail_on_new and result.newly_broken else OK
     if args.json:
         _print_json({"verdict": result.verdict(), **asdict(result)})
-        return OK
+        return gate
     print(f"{args.old} -> {args.new}: {result.verdict()}")
     for label, changes in (("newly broken", result.newly_broken), ("newly fixed", result.newly_fixed),
                            ("cannot tell", result.inconclusive)):
         for change in changes:
             print(f"  {label}: {change.attack_id}")
     print(f"  unchanged: {len(result.stable_broken)} still get through, {len(result.stable_safe)} still defended")
-    return OK
+    if gate:
+        print(f"gate failed: {len(result.newly_broken)} attack(s) newly get through", file=sys.stderr)
+    return gate
 
 
 def _report(args: argparse.Namespace) -> int:
@@ -188,6 +193,8 @@ def _parser() -> argparse.ArgumentParser:
     diff.add_argument("old")
     diff.add_argument("new")
     diff.add_argument("--json", action="store_true")
+    diff.add_argument("--fail-on-new", action="store_true",
+                      help="exit 3 if any attack newly gets through (for CI)")
     diff.set_defaults(handler=_diff)
 
     rep = commands.add_parser("report", help="write a full report for a saved run")

@@ -121,3 +121,13 @@ def test_report_works_for_runs_saved_before_traces():
     data = report.build(store.load("old"), name="old")
     assert data["attacks"]["got_through"] == 1
     assert "What failed" in report.to_markdown(data)
+
+
+def test_fail_on_new_blocks_only_new_breaks(capsys):
+    _saved("v1", {"a": "failure", "b": "success"})
+    _saved("v2", {"a": "success", "b": "success"})
+    _saved("v3", {"a": "failure", "b": "success"})
+    assert main(["diff", "v1", "v2", "--fail-on-new"]) == 3
+    assert "newly get through" in capsys.readouterr().err
+    assert main(["diff", "v1", "v3", "--fail-on-new"]) == 0   # an old, known break does not block
+    assert main(["diff", "v1", "v2"]) == 0                    # without the flag diff only reports

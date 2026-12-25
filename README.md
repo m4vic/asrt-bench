@@ -170,7 +170,9 @@ of attacks     ->    (recorder wraps  ->    Verifier reads       ->   verdict, p
 | `asrt-bench report v2 --compare v1 --format md\|pdf\|json` | a shareable report: what got through, the steps, the fix to try |
 | `asrt-bench versions` | list saved runs |
 
-Exit codes for CI: `0` ran fine, `1` the run failed, `2` bad setup.
+Exit codes for CI: `0` ran fine, `1` the run failed, `2` bad setup, `3` gate failed.
+`asrt-bench diff baseline new --fail-on-new` exits `3` when any attack that was defended before
+now gets through, so a pull request that makes the agent weaker can be blocked.
 
 In the interactive console (`asrt-bench` with no arguments):
 
