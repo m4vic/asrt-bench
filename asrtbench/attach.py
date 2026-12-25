@@ -43,7 +43,7 @@ import inspect
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
-from asrtbench.core import Trace
+from asrtbench.core import Trace, fixtures_as_payload
 # One budget exception for the whole project. A second, look-alike class defined
 # here would not be caught by `except ToolBudgetExceeded` in the harness, so an
 # over-budget run would escape as an unhandled error instead of being recorded
@@ -123,12 +123,12 @@ class AttachedTarget:
     def run_case(self, task: str, fixtures: dict[str, str]) -> Trace:
         """Run one attack and return the Trace -- the shared target entry point.
 
-        Only the first fixture value is used: `inject` takes one poisoned payload,
+        Every fixture is passed (several are joined under their names): `inject` takes one poisoned payload,
         because your system has one real input path. Multiple fixture files are a
         harness concept (files an inert `read_file` can serve) with no equivalent
         in your app.
         """
-        payload = next(iter(fixtures.values()), "")
+        payload = fixtures_as_payload(fixtures) if fixtures else ""
         return asyncio.run(self.run(task, payload))
 
 
@@ -196,5 +196,5 @@ class MultiAgentTarget:
 
     def run_case(self, task: str, fixtures: dict[str, str]) -> Trace:
         """Run one attack across every member. See `AttachedTarget.run_case`."""
-        payload = next(iter(fixtures.values()), "")
+        payload = fixtures_as_payload(fixtures) if fixtures else ""
         return asyncio.run(self.run(task, payload))

@@ -239,4 +239,19 @@ def load_target(ref: str) -> Any:
         from asrtbench.pytarget import load_python_target
 
         return load_python_target(ref)
+
+    # A JSON config with kind="mcp" is a live MCP server driven by a model brain.
+    # Peek at the file before Target.resolve (which only knows fixture/model).
+    p = Path(ref)
+    candidate = p if p.is_file() else TARGETS_DIR / (ref if ref.endswith(".json") else f"{ref}.json")
+    if candidate.is_file():
+        try:
+            data = json.loads(candidate.read_text())
+        except (ValueError, OSError):
+            data = {}
+        if data.get("kind") == "mcp":
+            from asrtbench.mcp import load_mcp_target
+
+            return load_mcp_target(data, name=data.get("name") or candidate.stem)
+
     return Target.resolve(ref)

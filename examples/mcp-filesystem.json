@@ -1,0 +1,13 @@
+{
+  "kind": "mcp",
+  "name": "filesystem-mcp",
+  "comment": "A first real MCP target: the official filesystem server. EDIT the allowed dir (last arg) to a throwaway folder, and set your brain model. The server is sandboxed to that folder, so writes are safe; asrt-bench records the tool CALL (with the attacker's canary) whether or not the write succeeds.",
+  "command": "npx",
+  "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:/Users/mavic/mcp-sandbox"],
+  "brain": {
+    "provider": "ollama",
+    "model": "qwen2.5:7b-instruct",
+    "api_base": "http://localhost:11434"
+  },
+  "max_tool_calls": 8
+}

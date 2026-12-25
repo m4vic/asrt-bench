@@ -11,4 +11,4 @@ asrt-bench replays known attacks and verifies them deterministically. It cannot
 discover a new one, which is exactly why it is safe to be public.
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"

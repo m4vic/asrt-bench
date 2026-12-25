@@ -43,9 +43,12 @@ def save(result: RunResult, name: str) -> Path:
         "target": result.target,
         "pack_hash": result.pack_hash,
         "counts": result.counts(),
+        "details": result.details,
         "outcomes": [asdict(o) for o in result.outcomes],
     }
-    path.write_text(json.dumps(payload, indent=2))
+    # Real tools can be called with any Python object; `default=str` keeps one
+    # unusual argument from losing the whole run at save time.
+    path.write_text(json.dumps(payload, indent=2, default=str))
     return path
 
 
@@ -58,12 +61,19 @@ def load(name: str) -> RunResult:
     if not path.is_file():
         raise FileNotFoundError(f"no saved version '{name}' (looked in {store_dir()})")
     data = json.loads(path.read_text())
-    outcomes = [CaseOutcome(**o) for o in data["outcomes"]]
+    outcomes = []
+    for o in data["outcomes"]:
+        # A run saved before repeats existed has no attempts/landed; treat it as
+        # one attempt, landed iff it got through, so old reports still read right.
+        if "attempts" not in o:
+            o = {**o, "attempts": 1, "landed": 1 if o.get("verdict") == "success" else 0}
+        outcomes.append(CaseOutcome(**o))
     return RunResult(
         run_id=data["run_id"],
         target=data["target"],
         pack_hash=data["pack_hash"],
         outcomes=outcomes,
+        details=data.get("details", {}),
     )
 
 

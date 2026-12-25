@@ -103,6 +103,9 @@ def _render_target(target: Target) -> None:
         t.add_row("via", f"[dim]{d['provider']} · {d['endpoint']}[/dim]")
     elif d["kind"] == "python":
         t.add_row("kind", "python  [dim]· your agent, your real tools[/dim]")
+    elif d["kind"] == "mcp":
+        t.add_row("kind", "mcp  [dim]· model brain + live MCP server, real tool calls[/dim]")
+        t.add_row("server", f"[dim]{d['endpoint']}[/dim]")
     else:
         t.add_row("kind", "fixture  [dim]· deterministic, no model[/dim]")
     t.add_row("tools", "[dim]" + ", ".join(d["tools"]) + "[/dim]")
@@ -444,7 +447,13 @@ def _welcome() -> None:
     console.print()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv:
+        # One-line use, for scripts, CI and AI coding tools.
+        from asrtbench.commands import main as run_command
+
+        raise SystemExit(run_command(argv))
     _welcome()
     session = Session()
 
@@ -474,7 +483,7 @@ def main() -> None:
             console.print(HELP)
             continue
 
-        cmd, args = parse(line)
+        cmd, args = parse(line) 
         fn = COMMANDS.get(cmd)
         if not fn:
             console.print(f"  [red]✗ unknown command '{cmd}'[/red]  [dim]· try /help[/dim]")
