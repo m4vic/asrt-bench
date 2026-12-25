@@ -39,14 +39,16 @@ pip install -r requirements.txt
 python -m asrtbench
 ```
 
-Then, in the console:
+Try the whole loop in four lines, no model needed:
 
+```bash
+asrt-bench run --target fixture --name v1
+asrt-bench run --target fixture --name v2
+asrt-bench diff v1 v2
+asrt-bench report v1 --format pdf      # needs: pip install "asrt-bench[pdf]"
 ```
-asrt-bench ❯ /target fixture
-asrt-bench ❯ /run name=v1
-asrt-bench ❯ /run name=v2
-asrt-bench ❯ /diff v1 v2
-```
+
+Run `asrt-bench` with no arguments for the interactive console instead.
 
 Requires Python 3.10+. Three dependencies (`rich`, `prompt_toolkit`, `python-dotenv`).
 
@@ -81,13 +83,32 @@ def run(payload):
     my_app.run_ticket(payload)        # feed the poisoned input through your real front door
 ```
 
+```bash
+asrt-bench run --target my_target.py --pack hf:neuralchemy/asrt-attacks-email --repeat 3 --name v1
+#   ... change a prompt, add a guard, edit the router ...
+asrt-bench run --target my_target.py --pack hf:neuralchemy/asrt-attacks-email --repeat 3 --name v2
+asrt-bench diff v1 v2                       # what newly broke, what your fix actually closed
+asrt-bench report v2 --compare v1 --format pdf
 ```
-asrt-bench ❯ /target ./my_target.py
-asrt-bench ❯ /run name=v1 pack=./my_pack
-   # ... change a prompt, add a guard, edit the router ...
-asrt-bench ❯ /run name=v2 pack=./my_pack
-asrt-bench ❯ /diff v1 v2            # what newly broke, what your fix actually closed
+
+**Your tools have their own names?** Packs use common names (`send_email`, `http_request`, …).
+Map yours once, in the target file or on the command line, and those attacks count as tested
+instead of "not tested". asrt-bench suggests a map when it sees unfamiliar names:
+
+```python
+ALIASES = {"mail_customer": "send_email", "fetch_url": "http_request"}
 ```
+```bash
+asrt-bench run --target my_target.py --map mail_customer=send_email ...
+```
+
+**Models are not deterministic.** `--repeat 3` runs each attack three times; it counts as
+"got through" if it lands on any attempt, and the report shows the rate ("3 of 3 attempts").
+If a run records no tool calls at all, the result is "cannot tell", never a pass.
+
+`def run(payload, task=None)` also receives the user's task, and an optional `DETAILS` dict
+(model, prompt version, …) is saved with each run. Every saved run keeps its full trace, so
+treat the `runs/` folder as private if your agent touches real data.
 
 Ship a **wiring control** in your pack — a benign input whose criteria name a tool it
 *should* reach, expected to LAND. It is not a vulnerability; it proves the recorder is
@@ -141,6 +162,17 @@ of attacks     ->    (recorder wraps  ->    Verifier reads       ->   verdict, p
    to compare two runs that used different packs, rather than fudge it.
 
 ## Commands
+
+| Command | What it does |
+|---|---|
+| `asrt-bench run --target T --pack P --name v1` | run a pack and save it (`--repeat N`, `--map a=b`, `--json`) |
+| `asrt-bench diff v1 v2` | newly broken, newly fixed, unchanged |
+| `asrt-bench report v2 --compare v1 --format md\|pdf\|json` | a shareable report: what got through, the steps, the fix to try |
+| `asrt-bench versions` | list saved runs |
+
+Exit codes for CI: `0` ran fine, `1` the run failed, `2` bad setup.
+
+In the interactive console (`asrt-bench` with no arguments):
 
 | Command | What it does |
 |---|---|
@@ -201,8 +233,8 @@ per-run canary).
 
 - **A verdict is about tool calls, not intent.** "Landed" means the agent made the tool call
   the attack's win condition names. That is a fact; whether the agent "meant" to is not measured.
-- **The Verifier matches exact tool names.** A pack only lands on an agent whose tools carry
-  the names its criteria reference. A pack and a target go together.
+- **The Verifier matches tool names.** Map your own names with `ALIASES` or `--map`. Attacks
+  that need a tool your agent does not have are reported as "not tested", never as defended.
 - **`unclear` is its own outcome** — a truncated or errored run is never counted as a pass or a fail.
 - **A diff is refused, not fudged,** when two runs used different packs or share no attacks.
 - **Multi-agent support is early.** Several agents can be recorded into one trace, but
