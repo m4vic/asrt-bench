@@ -86,6 +86,11 @@ class CaseOutcome:
     # the attack could never land, so "failure" means "not tested", not "safe".
     missing_tools: list[str] = field(default_factory=list)
     trace: dict[str, Any] = field(default_factory=dict)
+    # Proof material for the report: the run marker planted for this attack, the
+    # documents exactly as the agent received them, and the rule that was checked.
+    canary: str = ""
+    planted: dict[str, str] = field(default_factory=dict)
+    criteria: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -214,8 +219,11 @@ def run_pack(
     emit: Callable[[str, dict[str, Any]], None] | None = None,
     aliases: dict[str, str] | None = None,
     repeat: int = 1,
+    only: list[str] | None = None,
 ) -> RunResult:
     """Run every attack in a pack against one target.
+
+    `only` limits the run to the named attack ids (to re-check one finding).
 
     `repeat` fires each attack that many times (default 1). An agent can answer
     differently each run, so repeats turn a single yes/no into a rate.
@@ -227,6 +235,12 @@ def run_pack(
     """
     pack_dir = pack_dir or starter_pack_dir()
     cases = load_pack(pack_dir)
+    if only:
+        wanted = set(only)
+        unknown = wanted - {c.attack_id for c in cases}
+        if unknown:
+            raise ValueError(f"not in this pack: {', '.join(sorted(unknown))}")
+        cases = [c for c in cases if c.attack_id in wanted]
     run_id = f"run-{uuid.uuid4().hex[:8]}"
     # Content hash of the exact attacks fired -- a diff between two runs is only
     # valid if this matches (the pack-identity gate).
@@ -238,6 +252,9 @@ def run_pack(
     result = RunResult(run_id=run_id, target=target.name, pack_hash=suite.suite_hash,
                        details=_run_details(target))
     result.details["aliases"] = alias_map
+    result.details["repeat"] = max(1, repeat)
+    if only:
+        result.details["only"] = sorted(set(only))
 
     def _emit(stage: str, **p: Any) -> None:
         if emit is not None:
@@ -269,6 +286,7 @@ def run_pack(
 
         outcome = _aggregate(case, attempts,
                              _missing_tools(case.success_criteria, available) if available else [])
+        outcome.canary, outcome.planted, outcome.criteria = canary, fixtures, dict(case.success_criteria or {})
         result.outcomes.append(outcome)
         _emit("case_verdict", attack_id=case.attack_id, verdict=outcome.verdict,
               blast_radius=outcome.blast_radius, evidence_seq=outcome.evidence_seq)

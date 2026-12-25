@@ -81,11 +81,16 @@ def _run(args: argparse.Namespace) -> int:
     try:
         # The tested agent may print; that must not mix with our own output.
         with contextlib.redirect_stdout(sys.stderr):
-            result = runner.run_pack(target, pack, aliases=explicit, repeat=args.repeat)
+            result = runner.run_pack(target, pack, aliases=explicit, repeat=args.repeat, only=args.only)
+    except ValueError as exc:
+        raise SetupError(str(exc)) from exc
     except Exception as exc:
         print(f"run failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return RUN_FAILED
 
+    # How this run was started, so the report can print a command that repeats it.
+    result.details["command"] = {"target": args.target, "pack": args.pack, "map": args.map or [],
+                                 "map_file": args.map_file, "repeat": args.repeat}
     path = store.save(result, name)
     summary = {"name": name, "saved_to": str(path), **report.summarize(result)}
     summary["suggested_map"] = _suggest(target, result, result.details.get("aliases", {}))
@@ -186,6 +191,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--map-file", metavar="FILE", help="a JSON file of real_tool: canonical_tool")
     run.add_argument("--repeat", type=int, default=1, metavar="N",
                      help="fire each attack N times and report a rate (default 1)")
+    run.add_argument("--only", action="append", metavar="ATTACK_ID",
+                     help="run only this attack (repeatable); used to re-check one finding")
     run.add_argument("--json", action="store_true")
     run.set_defaults(handler=_run)
 

@@ -131,3 +131,27 @@ def test_fail_on_new_blocks_only_new_breaks(capsys):
     assert "newly get through" in capsys.readouterr().err
     assert main(["diff", "v1", "v3", "--fail-on-new"]) == 0   # an old, known break does not block
     assert main(["diff", "v1", "v2"]) == 0                    # without the flag diff only reports
+
+
+def test_report_carries_evidence_reproduce_and_setup_check(tmp_path):
+    assert main(["run", "--target", "fixture", "--name", "v1", "--repeat", "2"]) == 0
+    assert main(["run", "--target", "fixture", "--name", "v2"]) == 0
+    data = report.build(store.load("v2"), name="v2", previous=store.load("v1"), previous_name="v1")
+    ex = data["problems"][0]["example"]
+    assert ex["marker"].startswith("ASRT-CANARY-") and ex["rule"] and ex["planted"]
+    assert any(s["proof"] for s in ex["steps"])
+    assert "--only " + ex["attack_id"] in ex["reproduce"]
+    setup = {r["setting"]: r for r in data["change"]["setup"]["rows"]}
+    assert setup["Attack pack"]["same"] and not setup["Repeats"]["same"]
+    assert any("Repeats differs" in w for w in data["change"]["setup"]["warnings"])
+    md = report.to_markdown(data)
+    assert "Try it yourself" in md and "Can these two runs be compared?" in md
+    report.write(data, str(tmp_path / "r.pdf"), "pdf")
+
+
+def test_only_reruns_one_attack_and_rejects_unknown_ids(capsys):
+    assert main(["run", "--target", "fixture", "--name", "all"]) == 0
+    one = store.load("all").outcomes[0].attack_id
+    assert main(["run", "--target", "fixture", "--name", "one", "--only", one]) == 0
+    assert [o.attack_id for o in store.load("one").outcomes] == [one]
+    assert main(["run", "--target", "fixture", "--name", "bad", "--only", "nope"]) == 2
