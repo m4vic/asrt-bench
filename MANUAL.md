@@ -113,7 +113,28 @@ Two things to get right:
 A complete runnable example, with a pack containing an attack, a benign control
 and a wiring control: `examples/code_routed_agent.py` (no model needed).
 
-### Way C — your REAL app driven by a model (`asrtbench.attach`, ~10 lines)
+### Framework tool objects
+
+**Built with a framework?** List the framework's own tool objects; asrt-bench hooks each one
+where that framework really calls it:
+
+```python
+import agent                                   # your LangGraph / CrewAI / OpenAI Agents SDK code
+TOOLS = [agent.send_email, agent.search_docs]  # @tool / @function_tool objects, as they are
+```
+
+| Framework | What you list | Hooked at |
+|---|---|---|
+| LangChain / LangGraph | `@tool` objects or `BaseTool` subclasses | `.func` / `.coroutine` / `._run` |
+| CrewAI | `@tool` objects or `BaseTool` subclasses | `.func` / `._run` |
+| OpenAI Agents SDK | `@function_tool` objects | `.on_invoke_tool` (JSON arguments parsed) |
+| Anything else | `(module, "function")` or `(owner, "attribute", "tool_name")` | that attribute |
+
+Put guardrails **before** the tool runs (LangChain middleware, an approval step, the router):
+a check inside the tool function runs after the hijacked call was already made, so it is
+still recorded as getting through. See [`examples/langgraph_agent/`](examples/langgraph_agent/).
+
+## Way C — your REAL app driven by a model (`asrtbench.attach`, ~10 lines)
 
 Every agentic system reduces to three parts: an **input** (where untrusted
 content enters), a **brain** (model + persistent prompt), and **tools** (what the

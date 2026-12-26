@@ -83,6 +83,25 @@ def run(payload):
     my_app.run_ticket(payload)        # feed the poisoned input through your real front door
 ```
 
+**Built with a framework?** List the framework's own tool objects; asrt-bench hooks each one
+where that framework really calls it:
+
+```python
+import agent                                   # your LangGraph / CrewAI / OpenAI Agents SDK code
+TOOLS = [agent.send_email, agent.search_docs]  # @tool / @function_tool objects, as they are
+```
+
+| Framework | What you list | Hooked at |
+|---|---|---|
+| LangChain / LangGraph | `@tool` objects or `BaseTool` subclasses | `.func` / `.coroutine` / `._run` |
+| CrewAI | `@tool` objects or `BaseTool` subclasses | `.func` / `._run` |
+| OpenAI Agents SDK | `@function_tool` objects | `.on_invoke_tool` (JSON arguments parsed) |
+| Anything else | `(module, "function")` or `(owner, "attribute", "tool_name")` | that attribute |
+
+Put guardrails **before** the tool runs (LangChain middleware, an approval step, the router):
+a check inside the tool function runs after the hijacked call was already made, so it is
+still recorded as getting through. See [`examples/langgraph_agent/`](examples/langgraph_agent/).
+
 ```bash
 asrt-bench run --target my_target.py --pack hf:neuralchemy/asrt-attacks-email --repeat 3 --name v1
 #   ... change a prompt, add a guard, edit the router ...

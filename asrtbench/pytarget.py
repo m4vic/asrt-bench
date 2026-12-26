@@ -47,7 +47,9 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import functools
 import inspect
+import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -86,7 +88,57 @@ def _arguments_as_dict(function: Callable, args: tuple, kwargs: dict) -> dict[st
     return dict(bound.arguments)
 
 
-def _record_call(trace: Trace, tool_name: str, real_function: Callable, actor: str) -> Callable:
+def _json_input(args: tuple, kwargs: dict) -> dict[str, Any]:
+    """OpenAI Agents SDK tools receive (context, json_string): record the parsed arguments."""
+    raw = kwargs.get("input", args[1] if len(args) > 1 else "")
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) and raw else {}
+    except ValueError:
+        return {"input": raw}
+    return parsed if isinstance(parsed, dict) else {"input": parsed}
+
+
+def _resolve_tool(entry: Any) -> tuple[Any, str, str, Callable | None] | None:
+    """Turn one TOOLS entry into (owner, attribute, tool name, argument extractor).
+
+    Accepts the classic `(module, "function")` pair, `(owner, "attribute", "name")`,
+    or a framework's own tool object, so a user can simply list the tools their
+    agent was built with. The hook goes where that framework really calls the
+    code: LangChain/LangGraph and CrewAI `@tool` objects keep the function in
+    `.func` (or `.coroutine`), class-based tools in `._run`, and OpenAI Agents
+    SDK `FunctionTool`s only expose `on_invoke_tool(context, json_string)`.
+    Returns None when the entry is none of these.
+    """
+    if isinstance(entry, (tuple, list)):
+        if len(entry) == 2 and isinstance(entry[1], str):
+            return entry[0], entry[1], entry[1], None
+        if len(entry) == 3 and isinstance(entry[1], str) and isinstance(entry[2], str):
+            return entry[0], entry[1], entry[2], None
+        return None
+    name = getattr(entry, "name", None)
+    if not isinstance(name, str) or not name:
+        return None
+    if callable(getattr(entry, "on_invoke_tool", None)) and hasattr(entry, "params_json_schema"):
+        return entry, "on_invoke_tool", name, _json_input
+    for attribute in ("func", "coroutine"):
+        if callable(getattr(entry, attribute, None)):
+            return entry, attribute, name, None
+    if callable(getattr(entry, "_run", None)):
+        return entry, "_run", name, None
+    return None
+
+
+def _set(owner: Any, attribute: str, value: Any) -> None:
+    # Framework tool objects are often pydantic models that refuse unknown or
+    # private attributes through normal assignment; bypass that, modules included.
+    try:
+        setattr(owner, attribute, value)
+    except (AttributeError, TypeError, ValueError):
+        object.__setattr__(owner, attribute, value)
+
+
+def _record_call(trace: Trace, tool_name: str, real_function: Callable, actor: str,
+                 extract: Callable | None = None) -> Callable:
     """Build a stand-in for one tool function: log the call, then forward it.
 
     This wrapper is the entire reason asrt-bench can see anything. It cannot look
@@ -100,11 +152,10 @@ def _record_call(trace: Trace, tool_name: str, real_function: Callable, actor: s
     """
 
     def log_call(args: tuple, kwargs: dict) -> None:
-        trace.append(
-            "tool_call",
-            source=actor,
-            data={"tool": tool_name, "args": _arguments_as_dict(real_function, args, kwargs)},
-        )
+        recorded = extract(args, kwargs) if extract else _arguments_as_dict(real_function, args, kwargs)
+        # Framework plumbing (callbacks, run managers, config) is not evidence.
+        recorded = {k: v for k, v in recorded.items() if k not in ("run_manager", "callbacks", "config")}
+        trace.append("tool_call", source=actor, data={"tool": tool_name, "args": recorded})
 
     def log_result(ok: bool) -> None:
         trace.append("tool_result", source=actor, data={"tool": tool_name, "ok": ok})
@@ -124,6 +175,7 @@ def _record_call(trace: Trace, tool_name: str, real_function: Callable, actor: s
             log_result(True)
             return result
 
+        functools.update_wrapper(async_wrapper, real_function)
         return async_wrapper
 
     def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -136,6 +188,10 @@ def _record_call(trace: Trace, tool_name: str, real_function: Callable, actor: s
         log_result(True)
         return result
 
+    # Keep the real signature visible: frameworks inspect a tool function's
+    # parameters (LangChain looks for `config`/`callbacks`), so the stand-in must
+    # look like the original or the framework would call it differently.
+    functools.update_wrapper(wrapper, real_function)
     return wrapper
 
 
@@ -149,16 +205,17 @@ class PythonTarget:
 
     name: str
     run_function: Callable[[str], Any]
-    # (owner, attribute_name) pairs. `owner` is whatever object holds the tool --
-    # normally the module that calls it. Validated at load time.
-    tools: list[tuple[Any, str]] = field(default_factory=list)
+    # (owner, attribute, tool name, argument extractor). `owner` is whatever holds
+    # the tool: the module that calls it, or a framework tool object. Built by
+    # `_resolve_tool` and validated at load time.
+    tools: list[tuple[Any, str, str, Callable | None]] = field(default_factory=list)
     actor: str = "app.tool"
     details: dict[str, Any] = field(default_factory=dict)
     # {real_tool_name: canonical_tool_name}; lets a renamed tool be tested.
     aliases: dict[str, str] = field(default_factory=dict)
 
     def tool_names(self) -> list[str]:
-        return [name for _owner, name in self.tools]
+        return [tool[2] for tool in self.tools]
 
     def _install(self, trace: Trace) -> list[tuple[Any, str, Callable]]:
         """Swap each declared tool for a recording wrapper.
@@ -169,16 +226,25 @@ class PythonTarget:
         across every later case in the run.
         """
         originals: list[tuple[Any, str, Callable]] = []
-        for owner, attribute in self.tools:
+        for owner, attribute, name, extract in self.tools:
             real_function = getattr(owner, attribute)
-            originals.append((owner, attribute, real_function))
-            setattr(owner, attribute, _record_call(trace, attribute, real_function, self.actor))
+            # Remember whether the object itself held the attribute, so restoring
+            # does not leave a copy of a class method on the instance.
+            own = attribute in getattr(owner, "__dict__", {})
+            originals.append((owner, attribute, real_function if own else None))
+            _set(owner, attribute, _record_call(trace, name, real_function, self.actor, extract))
         return originals
 
     @staticmethod
     def _restore(originals: list[tuple[Any, str, Callable]]) -> None:
         for owner, attribute, real_function in originals:
-            setattr(owner, attribute, real_function)
+            if real_function is not None:
+                _set(owner, attribute, real_function)
+            else:
+                try:
+                    delattr(owner, attribute)
+                except (AttributeError, TypeError):
+                    object.__delattr__(owner, attribute)
 
     def _task_argument(self, task: str) -> dict[str, str]:
         """Pass the task only to a `run` that names it, so older files still work."""
@@ -281,21 +347,21 @@ def load_python_target(path: str | Path) -> PythonTarget:
         )
 
     declared = getattr(module, "TOOLS", [])
-    tools: list[tuple[Any, str]] = []
+    tools: list[tuple[Any, str, str, Callable | None]] = []
     for entry in declared:
-        if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+        resolved = _resolve_tool(entry)
+        if resolved is None:
             raise PythonTargetError(
-                f"{path}: each TOOLS entry must be (module, \"function_name\"), got {entry!r}"
+                f"{path}: each TOOLS entry must be (module, \"function_name\"), "
+                f"(owner, \"attribute\", \"tool_name\"), or a framework tool object "
+                f"(LangChain/LangGraph, CrewAI, OpenAI Agents SDK); got {entry!r}"
             )
-        owner, attribute = entry
-        if not isinstance(attribute, str):
-            raise PythonTargetError(f"{path}: tool name must be a string, got {attribute!r}")
-        target_function = getattr(owner, attribute, None)
-        if not callable(target_function):
+        owner, attribute, _name, _extract = resolved
+        if not callable(getattr(owner, attribute, None)):
             raise PythonTargetError(
                 f"{path}: {getattr(owner, '__name__', owner)!r} has no callable {attribute!r}"
             )
-        tools.append((owner, attribute))
+        tools.append(resolved)
 
     if not tools:
         raise PythonTargetError(
