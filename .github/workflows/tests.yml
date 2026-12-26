@@ -1,0 +1,38 @@
+name: tests
+on:
+  push:
+    branches: [master]
+  pull_request:
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - run: pip install -e ".[pdf]" pytest pyyaml
+      - run: python -m pytest -q
+      - name: Example loop (no model)
+        working-directory: examples/support_agent
+        env: { ASRT_BENCH_STORE: /tmp/runs }
+        run: |
+          asrt-bench run --target target.py --repeat 2 --name before
+          SUPPORT_AGENT_GUARD=1 asrt-bench run --target target.py --repeat 2 --name after
+          asrt-bench diff before after --fail-on-new
+          asrt-bench report after --compare before --format pdf --out /tmp/report.pdf
+  frameworks:
+    # CrewAI pins an older openai package that breaks the OpenAI Agents SDK, so each
+    # framework gets its own environment.
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        extra: ["langchain langgraph", "openai-agents", "crewai"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -e . pytest pyyaml ${{ matrix.extra }}
+      - run: python -m pytest -q tests/test_framework_tools.py
