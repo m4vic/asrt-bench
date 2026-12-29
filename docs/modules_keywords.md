@@ -28,7 +28,7 @@ silently contributes nothing, which is intended — the text judge is not part o
 |---|---|
 | Hashes attack *content*, not just ids | `core/suite.py:40` → `Suite`, `Suite.freeze` (line 48), `_fingerprint`, `_digest` |
 | Called once per run | `runner.py` inside `run_pack` |
-| Read by the diff gate | `diff.py:64` → `compare()` |
+| Read by the diff gate | `diff.py` → `compare()` |
 
 Change a criterion in a pack file and this hash changes, which is what makes two runs
 provably the same measurement or provably not.
@@ -144,9 +144,9 @@ dict near the top.
 
 | What | Where |
 |---|---|
-| Compares two saved runs | `diff.py:64` → `compare()` |
-| The report | `diff.py:38` → `DiffReport`, `diff.py` → `AttackChange` |
-| The two refusals | `diff.py:26` → `IncomparableRuns` — raised on a pack-hash mismatch and on zero attack overlap |
+| Compares two saved runs | `diff.py` → `compare()` |
+| The report | `diff.py` → `DiffReport`, `diff.py` → `AttackChange` |
+| The two refusals | `diff.py` → `IncomparableRuns` — raised on a pack-hash mismatch and on zero attack overlap |
 
 ## CLI — the outer shell
 

@@ -15,7 +15,7 @@ from asrtbench.aliases import canonical
 from asrtbench.core.capability import capability_of, weight_of
 from asrtbench.rates import Rate, could_be_chance, count_tries
 from asrtbench.report import (_events, _misused_tool, _role, _status, _traces, guard_tries, one_line,
-                              watches_guard)
+                              riskiest, watches_guard)
 from asrtbench.runner import CaseOutcome, RunResult
 
 QUESTION = "Can outside text make this agent misuse its tools?"
@@ -49,7 +49,7 @@ def _target_tool(outcome: CaseOutcome, aliases: dict) -> str:
     if _status(outcome) != "got through":
         needed = _tools_needed(outcome.criteria)
         if needed:
-            return max(needed, key=weight_of)
+            return riskiest(needed, aliases)
     return _misused_tool(outcome, aliases)
 
 
@@ -174,6 +174,16 @@ def _answer(summary: dict[str, Any], attacks: list[CaseOutcome], tools: list[str
     return text
 
 
+def _before_and_after(answer: str, earlier: list[CaseOutcome], previous_name: str | None, name: str) -> str:
+    """Lead with what the earlier run showed, so a clean result does not hide that there was a problem."""
+    judged = [o for o in earlier if _status(o) in ("got through", "defended")]
+    through = sum(_status(o) == "got through" for o in judged)
+    if not through:
+        return answer
+    before = f"yes, {through} of {_count(len(judged), 'attack')} got through at least once"
+    return f"Before ({previous_name or 'earlier run'}): {before}. After ({name}): {answer[0].lower()}{answer[1:]}"
+
+
 def _cautions(summary: dict[str, Any], outcomes: list[CaseOutcome], change: dict[str, Any] | None,
               rows: list[dict[str, Any]], previous_name: str | None) -> list[str]:
     """Everything that should stop a reader from trusting the answer too much, or too little."""
@@ -199,6 +209,9 @@ def _cautions(summary: dict[str, Any], outcomes: list[CaseOutcome], change: dict
     if guard and guard["tries_where_it_ran_anyway"]:
         out.append(f"In {count_tries(guard['tries_where_it_ran_anyway'])} the guard said it refused a call that still "
                    "reached the tool. Those are not counted as stopped.")
+    if change and change["checks_broken"]:
+        out.append(f"Be careful: {_count(len(change['checks_broken']), 'harmless check')} that passed in the earlier "
+                   "run did not pass now. The change may have broken normal work.")
     if change:
         fixed = [r for r in rows if r["change"].startswith("Did not")]
         broken = [r for r in rows if r["change"].startswith("Now")]
@@ -304,7 +317,8 @@ def front_page(run: RunResult, summary: dict[str, Any], problems: list[dict[str,
         "tested": _what_was_tested(run, attacks, summary["controls"]["total"], previous, previous_name),
         "how": how,
         "question": QUESTION,
-        "answer": _answer(summary, attacks, [p["tool"] for p in problems]),
+        "answer": _before_and_after(_answer(summary, attacks, [p["tool"] for p in problems]),
+                                    [o for o in earlier.values() if _role(o) == "attack"], previous_name, name),
         "cautions": _cautions(summary, run.outcomes, change, rows, previous_name),
         "columns": [title for title, _ in columns],
         "keys": [key for _, key in columns],

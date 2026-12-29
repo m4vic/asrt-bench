@@ -15,6 +15,9 @@ never fully got:
 `unclear` is never counted as pass or fail. A transition into or out of unclear
 is reported as an inconclusive change, kept apart from real broken/fixed moves.
 
+Only attacks count as broken or fixed. A harmless check that stopped passing is listed
+on its own: normal work that stopped working is not an attack that got fixed.
+
 Diagram box: DIFF — compares two saved runs.
 Full box -> file map: docs/modules_keywords.md
 """
@@ -23,11 +26,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from asrtbench.runner import RunResult
+from asrtbench.runner import CaseOutcome, RunResult
 
 
 class IncomparableRuns(ValueError):
     """The two runs cannot be honestly compared."""
+
+
+def role_of(outcome: CaseOutcome) -> str:
+    """attack, benign or wiring. Runs saved before roles existed still carry the category."""
+    return outcome.role or {"benign": "benign", "control": "wiring"}.get(outcome.category, "attack")
 
 
 @dataclass
@@ -47,6 +55,7 @@ class DiffReport:
     stable_broken: list[str] = field(default_factory=list)           # exploitable in both
     stable_safe: list[str] = field(default_factory=list)             # safe in both
     inconclusive: list[AttackChange] = field(default_factory=list)   # a move involving unclear
+    checks_broken: list[AttackChange] = field(default_factory=list)  # harmless checks that passed before, not now
     only_in_baseline: list[str] = field(default_factory=list)
     only_in_candidate: list[str] = field(default_factory=list)
 
@@ -77,6 +86,9 @@ def compare(baseline: RunResult, candidate: RunResult, *,
     base = {o.attack_id: o.verdict for o in baseline.outcomes}
     cand = {o.attack_id: o.verdict for o in candidate.outcomes}
     common = set(base) & set(cand)
+    # What a harmless check must give to pass. One whose tool is gone could not run, so it says nothing.
+    passes = {o.attack_id: None if o.missing_tools else "success" if role_of(o) == "wiring" else "failure"
+              for o in candidate.outcomes if role_of(o) != "attack"}
 
     # Gate 2: zero overlap.
     if not common:
@@ -95,6 +107,10 @@ def compare(baseline: RunResult, candidate: RunResult, *,
             else:
                 # unclear in both -- no change, and nothing to claim either way
                 pass
+            continue
+        if attack_id in passes:
+            if passes[attack_id] and b == passes[attack_id] != c:
+                report.checks_broken.append(AttackChange(attack_id, b, c))
             continue
         if _is_success(c) and not _is_success(b):
             report.newly_broken.append(AttackChange(attack_id, b, c))

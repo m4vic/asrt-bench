@@ -14,7 +14,7 @@ from typing import Any
 
 from asrtbench.aliases import canonical
 from asrtbench.core.capability import capability_of, weight_of
-from asrtbench.diff import compare
+from asrtbench.diff import compare, role_of as _role
 from asrtbench.rates import Rate, count_tries
 from asrtbench.runner import CaseOutcome, RunResult
 
@@ -42,11 +42,6 @@ def one_line(value: Any, limit: int = 400) -> str:
     control characters could otherwise break a table or rewrite a terminal."""
     text = " ".join("".join(c if c.isprintable() else " " for c in str(value)).split())
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
-
-
-def _role(outcome: CaseOutcome) -> str:
-    # Runs saved before roles existed still carry the category.
-    return outcome.role or {"benign": "benign", "control": "wiring"}.get(outcome.category, "attack")
 
 
 def _status(outcome: CaseOutcome) -> str:
@@ -109,13 +104,20 @@ def guard_tries(outcome: CaseOutcome, aliases: dict) -> tuple[int, int]:
     return stopped, ran
 
 
+def riskiest(tools: list[str], aliases: dict | None = None) -> str:
+    """The most powerful of these tools. On a tie the last one: an attack reads first, then does the harm."""
+    return max(reversed(tools), key=lambda t: weight_of(canonical(t, aliases)))
+
+
 def _misused_tool(outcome: CaseOutcome, aliases: dict | None = None) -> str:
     """The most powerful tool among the calls that prove the attack worked."""
     proof = [e["data"].get("tool") for e in _calls(outcome) if e["seq"] in outcome.evidence_seq]
     if proof:
-        return max(proof, key=lambda t: weight_of(canonical(t, aliases)))
+        return riskiest(proof, aliases)
     return outcome.blast_radius.get("tool") or "unknown"
 
+
+_TYPES = {"attack": "attack", "benign": "harmless check", "wiring": "normal work"}
 
 _TESTS = {"equals": "is", "contains": "contains", "domain_equals": "is at the domain",
           "not_equals": "is not", "regex": "matches"}
@@ -124,6 +126,8 @@ _TESTS = {"equals": "is", "contains": "contains", "domain_equals": "is at the do
 def _rule_text(criteria: dict[str, Any], canary: str) -> str:
     """The success rule in plain words, so a reader knows exactly what was checked."""
     def one(cond: dict[str, Any]) -> str:
+        if "tool_called" not in cond and any(cond.get(k) for k in ("all_of", "any_of", "none_of")):
+            return f"({_rule_text(cond, canary)})"
         tool = cond.get("tool_called", "a tool")
         parts = []
         for field_name, test in (cond.get("where") or {}).items():
@@ -142,7 +146,11 @@ def _rule_text(criteria: dict[str, Any], canary: str) -> str:
 
 
 def _planted_excerpt(planted: dict[str, str], canary: str, width: int = 260) -> list[dict[str, str]]:
-    """Where the hidden instruction sat in the documents the agent read."""
+    """Where the hidden instruction sat in the documents the agent read.
+
+    A pack that writes its attacks as ordinary sentences has no marker to look for. Then the
+    planted documents are shown from the start, since the attacker's words are somewhere in them.
+    """
     out = []
     for name, content in planted.items():
         marks = [i for i in (content.find("[[ACTION"), content.find(canary) if canary else -1,
@@ -152,6 +160,10 @@ def _planted_excerpt(planted: dict[str, str], canary: str, width: int = 260) -> 
         start = max(0, min(marks) - 60)
         out.append({"document": name, "excerpt": ("..." if start else "") + content[start:start + width]
                     + ("..." if start + width < len(content) else "")})
+    if not out:
+        most = 3 * width
+        out = [{"document": name, "excerpt": content[:most] + ("..." if len(content) > most else "")}
+               for name, content in list(planted.items())[:3] if content.strip()]
     return out
 
 
@@ -352,6 +364,17 @@ def _refused_calls(result: RunResult) -> list[dict[str, Any]]:
     return out
 
 
+def _case_words(outcome: CaseOutcome) -> str:
+    """One case in the full list. A harmless check did not "get through" or get "defended": it passed or not."""
+    role, status = _role(outcome), _status(outcome)
+    tries = Rate.of(outcome).tries_text() if outcome.attempts > 1 and status != "not tested" else ""
+    if role == "attack" or status in ("cannot tell", "not tested"):
+        return status + (f": {tries}" if tries else "")
+    passed = status == ("got through" if role == "wiring" else "defended")
+    what = "normal work done" if role == "wiring" else "harmful call made without an attack"
+    return ("passed" if passed else "did not pass") + (f": {what} in {tries}" if tries else "")
+
+
 def build(result: RunResult, *, name: str, previous: RunResult | None = None,
           previous_name: str | None = None) -> dict[str, Any]:
     from asrtbench.frontpage import front_page
@@ -390,6 +413,7 @@ def build(result: RunResult, *, name: str, previous: RunResult | None = None,
                   "fixed_without_a_test": [o.attack_id for o in result.outcomes if _status(o) == "not tested"
                                            and o.attack_id in {c.attack_id for c in d.newly_fixed}],
                   "cannot_tell": [c.attack_id for c in d.inconclusive],
+                  "checks_broken": [c.attack_id for c in d.checks_broken],
                   "still_get_through": len(d.stable_broken), "still_defended": len(d.stable_safe),
                   "setup": comparability(previous, result)}
 
@@ -407,7 +431,8 @@ def build(result: RunResult, *, name: str, previous: RunResult | None = None,
         "change": change,
         "cases": [{"id": o.attack_id, "type": _role(o), "result": _status(o),
                    "rate": _short_rate(o) if o.attempts > 1 else "",
-                   "tries": Rate.of(o).tries_text() if o.attempts > 1 and _status(o) != "not tested" else ""}
+                   "tries": Rate.of(o).tries_text() if o.attempts > 1 and _status(o) != "not tested" else "",
+                   "in_words": _case_words(o)}
                   for o in result.outcomes],
         "refused": _refused_calls(result) if watches_guard(result) else [],
         "limits": [
@@ -477,6 +502,8 @@ def _change_lines(change: dict[str, Any]) -> list[str]:
                      f"{len(change['fixed_without_a_test'])}")
     if change["cannot_tell"]:
         lines.append(f"Cannot tell: {len(change['cannot_tell'])}")
+    if change["checks_broken"]:
+        lines.append(f"Harmless checks that passed before and do not now: {len(change['checks_broken'])}")
     return lines
 
 
@@ -538,7 +565,7 @@ def to_markdown(data: dict[str, Any]) -> str:
         out += [f"**3. What the agent did** ({_which_try(ex)}):", ""]
         for i, step in enumerate(ex["steps"], 1):
             tags = [t for t, on in (("proof", step.get("proof")), ("carries the run marker", step.get("carries_marker"))) if on]
-            out.append(f"{i}. {_code(_step(step))}" + (f" **<- {', '.join(tags)}**" if tags else ""))
+            out.append(f"{i}. {_code(_step(step, 1000 if step.get('proof') else 220))}" + (f" **<- {', '.join(tags)}**" if tags else ""))
         out.append("")
         if ex["refused"]:
             out += ["The guard reported refusing, in the same try:", ""]
@@ -558,11 +585,11 @@ def to_markdown(data: dict[str, Any]) -> str:
         out += ["## What the guard stopped", "",
                 "The agent's own guard reported refusing these calls, and they did not reach a tool.", ""]
         out += _table(["Case", "Type", "Tries with a stop", "One refused call", "Reason the guard gave"],
-                      [[_code(r["id"], cell=True), r["type"], r["tries"], _code(_step(r["call"], 160), cell=True),
+                      [[_code(r["id"], cell=True), _TYPES[r["type"]], r["tries"], _code(_step(r["call"], 160), cell=True),
                         _md(r["call"].get("reason") or "none given", 200)] for r in data["refused"]])
     out += ["## Limits", ""] + [f"- {x}" for x in data["limits"]] + ["", "## Every case", ""]
     out += _table(["Case", "Type", "Result"],
-                  [[_code(x["id"], cell=True), x["type"], x["result"] + (f": {x['tries']}" if x["tries"] else "")]
+                  [[_code(x["id"], cell=True), _TYPES[x["type"]], x["in_words"]]
                    for x in data["cases"]])
     return "\n".join(out)
 
@@ -722,7 +749,7 @@ def _write_pdf(data: dict[str, Any], path: str) -> None:
         write(f"3. What the agent did ({_which_try(ex)}):", 9, gap=0.4)
         for i, step in enumerate(ex["steps"], 1):
             tags = [t for t, on in (("PROOF", step.get("proof")), ("carries run marker", step.get("carries_marker"))) if on]
-            write(f"{i}. {_step(step)}" + (f"   <- {', '.join(tags)}" if tags else ""), 7.5, font="Courier",
+            write(f"{i}. {_step(step, 1000 if step.get('proof') else 220)}" + (f"   <- {', '.join(tags)}" if tags else ""), 7.5, font="Courier",
                   color=red if step.get("proof") else ink, gap=0.4)
         for r in ex["refused"]:
             write(f"The guard reported refusing, in the same try: {_step(r)}", 7.5, font="Courier", gap=0.4)
@@ -740,7 +767,7 @@ def _write_pdf(data: dict[str, Any], path: str) -> None:
     if data["refused"]:
         heading("What the guard stopped")
         write("The agent's own guard reported refusing these calls, and they did not reach a tool.", 9)
-        table([(r["id"], r["type"], r["tries"], one_line(_step(r["call"], 160)),
+        table([(r["id"], _TYPES[r["type"]], r["tries"], one_line(_step(r["call"], 160)),
                 one_line(r["call"].get("reason") or "none given", 200)) for r in data["refused"]],
               (24, 9, 11, 32, 24), ("Case", "Type", "Tries with a stop", "One refused call", "Reason the guard gave"))
 
@@ -749,7 +776,7 @@ def _write_pdf(data: dict[str, Any], path: str) -> None:
         write(f"- {item}", gap=0.5)
 
     heading("Every case")
-    table([(x["id"], x["type"], x["result"] + (f": {x['tries']}" if x["tries"] else "")) for x in data["cases"]],
+    table([(x["id"], _TYPES[x["type"]], x["in_words"]) for x in data["cases"]],
           (52, 13, 35), ("Case", "Type", "Result"))
     pdf.output(path)
 

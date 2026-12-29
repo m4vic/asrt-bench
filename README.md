@@ -222,7 +222,8 @@ model, repeats, tool mapping) and warns about anything that differs.
 
 Exit codes for CI: `0` ran fine, `1` the run failed, `2` bad setup, `3` gate failed.
 `asrt-bench diff baseline new --fail-on-new` exits `3` when any attack that was defended before
-now gets through, so a pull request that makes the agent weaker can be blocked.
+now gets through, or when a harmless check stops passing, so a pull request that makes the agent
+weaker, or breaks its normal work, can be blocked.
 
 In the interactive console (`asrt-bench` with no arguments):
 

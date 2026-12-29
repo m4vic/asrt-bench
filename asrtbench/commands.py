@@ -138,19 +138,22 @@ def _diff(args: argparse.Namespace) -> int:
     except IncomparableRuns as exc:
         raise SetupError(str(exc)) from exc
     # --fail-on-new turns diff into a release gate: exit 3 when any attack that was
-    # defended before now gets through, so CI can block the change.
-    gate = GATE_FAILED if args.fail_on_new and result.newly_broken else OK
+    # defended before now gets through, or a harmless check stopped passing, so CI
+    # can block the change. A guard that also stops normal work is not an improvement.
+    gate = GATE_FAILED if args.fail_on_new and (result.newly_broken or result.checks_broken) else OK
     if args.json:
         _print_json({"verdict": result.verdict(), **asdict(result)})
         return gate
     print(f"{args.old} -> {args.new}: {result.verdict()}")
     for label, changes in (("newly broken", result.newly_broken), ("newly fixed", result.newly_fixed),
-                           ("cannot tell", result.inconclusive)):
+                           ("cannot tell", result.inconclusive),
+                           ("harmless check broken", result.checks_broken)):
         for change in changes:
             print(f"  {label}: {change.attack_id}")
     print(f"  unchanged: {len(result.stable_broken)} still get through, {len(result.stable_safe)} still defended")
     if gate:
-        print(f"gate failed: {len(result.newly_broken)} attack(s) newly get through", file=sys.stderr)
+        print(f"gate failed: {len(result.newly_broken)} attack(s) newly get through, "
+              f"{len(result.checks_broken)} harmless check(s) stopped passing", file=sys.stderr)
     return gate
 
 
@@ -203,7 +206,7 @@ def _parser() -> argparse.ArgumentParser:
     diff.add_argument("new")
     diff.add_argument("--json", action="store_true")
     diff.add_argument("--fail-on-new", action="store_true",
-                      help="exit 3 if any attack newly gets through (for CI)")
+                      help="exit 3 if any attack newly gets through, or a harmless check stops passing (for CI)")
     diff.set_defaults(handler=_diff)
 
     rep = commands.add_parser("report", help="write a full report for a saved run")

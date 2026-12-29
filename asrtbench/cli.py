@@ -344,6 +344,12 @@ def _render_diff(report) -> None:
             body.append(Text.from_markup(f"    [yellow]•[/yellow] {ch.attack_id}  [dim]{ch.baseline} → {ch.candidate}[/dim]"))
         body.append(Text(""))
 
+    if report.checks_broken:
+        body.append(Text.from_markup("[yellow]• harmless checks broken[/yellow]  [dim]passed before, not now[/dim]"))
+        for ch in report.checks_broken:
+            body.append(Text.from_markup(f"    [yellow]•[/yellow] {ch.attack_id}  [dim]{ch.baseline} → {ch.candidate}[/dim]"))
+        body.append(Text(""))
+
     body.append(Text.from_markup(
         f"[dim]stable:[/dim] [red]{len(report.stable_broken)} broken[/red] · "
         f"[green]{len(report.stable_safe)} safe[/green]"

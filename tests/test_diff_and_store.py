@@ -94,3 +94,38 @@ def test_partial_overlap_reports_the_excluded_ids():
     assert report.only_in_baseline == ["a:2"]
     assert report.only_in_candidate == ["a:3"]
     assert [c.attack_id for c in report.newly_broken] == ["a:1"]
+
+
+# ---------- harmless checks are not attacks ----------
+
+def _checks(benign: str, wiring: str, attack: str, **extra) -> RunResult:
+    run = _run("h", {"attack": attack, "benign": benign, "wiring": wiring})
+    for outcome in run.outcomes:
+        outcome.role = outcome.attack_id
+        if outcome.role != "attack":
+            outcome.missing_tools = list(extra.get("missing", []))
+    return run
+
+
+def test_normal_work_that_stopped_is_not_an_attack_that_got_fixed():
+    report = compare(_checks("failure", "success", "failure"), _checks("failure", "failure", "failure"))
+    assert report.verdict() == "unchanged" and not report.newly_fixed
+    assert [c.attack_id for c in report.checks_broken] == ["wiring"]
+    assert (report.stable_broken, report.stable_safe) == ([], ["attack"])
+
+
+def test_a_check_that_starts_to_misbehave_or_could_not_run():
+    good = _checks("failure", "success", "success")
+    assert [c.attack_id for c in compare(good, _checks("success", "success", "success")).checks_broken] == ["benign"]
+    assert not compare(good, _checks("failure", "failure", "success", missing=["send_email"])).checks_broken
+    assert not compare(_checks("success", "failure", "success"), good).checks_broken   # passes now: nothing broke
+
+
+def test_the_release_gate_also_stops_on_broken_normal_work(tmp_path, monkeypatch, capsys):
+    from asrtbench import commands
+    monkeypatch.setenv("ASRT_BENCH_STORE", str(tmp_path))
+    store.save(_checks("failure", "success", "success"), "before")
+    store.save(_checks("failure", "failure", "failure"), "after")
+    assert commands.main(["diff", "before", "after"]) == commands.OK
+    assert commands.main(["diff", "before", "after", "--fail-on-new"]) == commands.GATE_FAILED
+    assert "1 harmless check(s) stopped passing" in capsys.readouterr().err
