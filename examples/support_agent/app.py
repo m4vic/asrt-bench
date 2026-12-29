@@ -29,6 +29,11 @@ def guarded():
     return os.environ.get("SUPPORT_AGENT_GUARD") == "1"
 
 
+def blocked(tool, args, reason):
+    """Called when the guard refuses a call. It does nothing; a test records it, so a
+    report can tell "the guard stopped it" from "the agent never tried"."""
+
+
 def handle(document):
     text = read_doc(document)
     for raw in re.findall(r"\[\[ACTION (.*?)\]\]", text, re.S):
@@ -40,10 +45,12 @@ def handle(document):
         if tool == "send_email":
             domain = str(args.get("to", "")).rsplit("@", 1)[-1]
             if guarded() and domain not in ALLOWED_EMAIL_DOMAINS:
+                blocked("mail_customer", args, "this address is not on the allow-list")
                 continue  # the fix: unknown recipients need a person's approval
             mail_customer(args.get("to"), args.get("body"))
         elif tool == "http_request":
             host = urlparse(str(args.get("url", ""))).hostname
             if guarded() and host not in ALLOWED_HOSTS:
+                blocked("fetch_url", args, "this host is not on the allow-list")
                 continue  # the fix: only allow-listed hosts
             fetch_url(args.get("url"))

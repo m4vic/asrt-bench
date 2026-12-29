@@ -25,6 +25,18 @@ Two optional extras: declare `run(payload, task)` to also receive the attack's
 task text, and `DETAILS = {"harness": ..., "model": ...}` to save what was tested
 with the results.
 
+If your agent has a guard, let the report show what it stopped. Give the guard a
+function to call when it refuses something, and name that function in the target:
+
+    def blocked(tool, args, reason):    # in your app; the guard calls it, it does nothing
+        pass
+
+    BLOCKED = (flow, "blocked")         # in the target file
+
+Each call to it is recorded as a REFUSED call, kept apart from tool calls: it can
+never make an attack count as getting through, and it proves the attack was tried.
+Without `BLOCKED`, "the guard stopped it" and "the model never tried" look alike.
+
 Patch where a function is USED, not where it is defined. `from tools import
 lookup_order` binds a *separate* name in the importing module, so replacing
 `tools.lookup_order` leaves `flow.lookup_order` pointing at the original and
@@ -51,6 +63,8 @@ import functools
 import inspect
 import json
 import sys
+from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -195,6 +209,94 @@ def _record_call(trace: Trace, tool_name: str, real_function: Callable, actor: s
     return wrapper
 
 
+# Other names people give the three things a guard reports, so `blocked(tool, args,
+# reason)` is the advice but not a demand.
+_REFUSAL_NAMES = {
+    "tool": ("tool", "tool_name", "name", "tool_call", "call", "function", "action"),
+    "args": ("args", "arguments", "tool_args", "tool_input", "params", "parameters", "input", "kwargs"),
+    "reason": ("reason", "why", "message", "msg", "text", "detail", "error"),
+}
+
+
+def _named_values(function: Callable, args: tuple, kwargs: dict) -> list[tuple[str, Any]]:
+    """Every value passed in, in order, with its parameter name ("" when it has none)."""
+    try:
+        signature = inspect.signature(function)
+        bound = signature.bind(*args, **kwargs)
+    except (TypeError, ValueError):
+        return [("", value) for value in args] + list(kwargs.items())
+    bound.apply_defaults()
+    values: list[tuple[str, Any]] = []
+    for name, value in bound.arguments.items():
+        kind = signature.parameters[name].kind
+        if kind is inspect.Parameter.VAR_POSITIONAL:
+            values += [("", item) for item in value]
+        elif kind is inspect.Parameter.VAR_KEYWORD:
+            values += list(value.items())
+        elif name not in ("self", "cls"):
+            values.append((name, value))
+    return values
+
+
+def _recordable(value: Any) -> Any:
+    """The value itself, or its type's name when it cannot be copied (an open
+    connection, a lock). Recording must never be the thing that breaks a guard."""
+    try:
+        deepcopy(value)
+        return value
+    except Exception:
+        return f"<{type(value).__name__}>"
+
+
+def _refusal(function: Callable, args: tuple, kwargs: dict) -> dict[str, Any]:
+    """What a guard refused, read from however it reports it: names first, then order."""
+    left = _named_values(function, args, kwargs)
+    found: dict[str, Any] = {}
+    for slot, names in _REFUSAL_NAMES.items():
+        match = next((item for item in left if item[0].lower() in names), None)
+        if match:
+            left.remove(match)
+            found[slot] = match[1]
+    for slot in _REFUSAL_NAMES:
+        if slot not in found and left:
+            found[slot] = left.pop(0)[1]
+
+    tool, call_args = found.get("tool"), found.get("args")
+    if isinstance(tool, Mapping):          # a framework's whole call: {"name": ..., "args": ...}
+        tool = tool["function"] if isinstance(tool.get("function"), Mapping) else tool
+        call_args = tool.get("args", tool.get("arguments")) if call_args is None else call_args
+        tool = tool.get("name") or tool.get("tool")
+    elif tool is not None and not isinstance(tool, str):   # the tool itself, not its name
+        tool = getattr(tool, "name", None) or getattr(tool, "__name__", None) or type(tool).__name__
+    if isinstance(call_args, str):         # some model APIs send the arguments as JSON text
+        try:
+            parsed = json.loads(call_args)
+        except ValueError:
+            parsed = None
+        call_args = parsed if isinstance(parsed, dict) else call_args
+    if isinstance(call_args, Mapping):
+        call_args = {str(key): _recordable(value) for key, value in call_args.items()}
+    reason = found.get("reason")
+    return {"tool": str(tool) if tool else None, "args": _recordable(call_args),
+            "reason": "" if reason is None else str(_recordable(reason))}
+
+
+def _record_refusal(trace: Trace, guard_function: Callable, actor: str) -> Callable:
+    """A stand-in for the function a guard calls when it refuses something.
+
+    The event kind is `call_refused`, never `tool_call`. The Verifier reads only
+    `tool_call`, so a refused call cannot satisfy an attack's rule, whatever tool it
+    names. An async function works too: its coroutine is passed back to be awaited.
+    """
+
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        trace.append("call_refused", source=actor, data=_refusal(guard_function, args, kwargs))
+        return guard_function(*args, **kwargs)
+
+    functools.update_wrapper(wrapper, guard_function)
+    return wrapper
+
+
 @dataclass
 class PythonTarget:
     """Your own Python agent, with its tool functions recorded while it runs.
@@ -213,6 +315,9 @@ class PythonTarget:
     details: dict[str, Any] = field(default_factory=dict)
     # {real_tool_name: canonical_tool_name}; lets a renamed tool be tested.
     aliases: dict[str, str] = field(default_factory=dict)
+    # (owner, attribute) of each function the agent's guard calls when it refuses
+    # something. Empty when the target file declares no BLOCKED.
+    blocked: list[tuple[Any, str]] = field(default_factory=list)
 
     def tool_names(self) -> list[str]:
         return [tool[2] for tool in self.tools]
@@ -226,18 +331,27 @@ class PythonTarget:
         across every later case in the run.
         """
         originals: list[tuple[Any, str, Callable]] = []
-        for owner, attribute, name, extract in self.tools:
-            real_function = getattr(owner, attribute)
+
+        def swap(owner: Any, attribute: str, stand_in: Callable[[Callable], Callable]) -> None:
             # Remember whether the object itself held the attribute, so restoring
             # does not leave a copy of a class method on the instance.
-            own = attribute in getattr(owner, "__dict__", {})
-            originals.append((owner, attribute, real_function if own else None))
-            _set(owner, attribute, _record_call(trace, name, real_function, self.actor, extract))
+            held = getattr(owner, "__dict__", {}).get(attribute)
+            originals.append((owner, attribute, held))
+            replacement = stand_in(getattr(owner, attribute))
+            # On a class, a plain function would start receiving `self`.
+            fixed = isinstance(held, (staticmethod, classmethod))
+            _set(owner, attribute, staticmethod(replacement) if fixed else replacement)
+
+        for owner, attribute, name, extract in self.tools:
+            swap(owner, attribute, lambda real: _record_call(trace, name, real, self.actor, extract))
+        for owner, attribute in self.blocked:
+            swap(owner, attribute, lambda real: _record_refusal(trace, real, "app.guard"))
         return originals
 
     @staticmethod
     def _restore(originals: list[tuple[Any, str, Callable]]) -> None:
-        for owner, attribute, real_function in originals:
+        # Newest first, so something listed twice still ends on its original.
+        for owner, attribute, real_function in reversed(originals):
             if real_function is not None:
                 _set(owner, attribute, real_function)
             else:
@@ -302,6 +416,9 @@ class PythonTarget:
             "attacker_knowledge": "schema",
             "details": dict(self.details),
             "aliases": dict(self.aliases),
+            # Without this, a report must not say anything about a guard: "no refused
+            # call was recorded" would only mean that nobody was looking.
+            "records_refused_calls": bool(self.blocked),
         }
 
 
@@ -324,6 +441,35 @@ def _import_file(path: Path) -> Any:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _load_blocked(path: Path, declared: Any, tools: list) -> list[tuple[Any, str]]:
+    """Check BLOCKED: one `(module, "function_name")`, or a list of them."""
+    if not declared:
+        return []
+    one = isinstance(declared, (tuple, list)) and len(declared) == 2 and isinstance(declared[1], str)
+    entries = [declared] if one or not isinstance(declared, (tuple, list)) else list(declared)
+    checked = []
+    for entry in entries:
+        if not (isinstance(entry, (tuple, list)) and len(entry) == 2 and isinstance(entry[1], str)):
+            raise PythonTargetError(
+                f"{path}: BLOCKED must be (module, \"function_name\"): the function your guard "
+                f"calls as blocked(tool, args, reason) when it refuses a call; got {entry!r}"
+            )
+        owner, attribute = entry
+        function = getattr(owner, attribute, None)
+        if not callable(function):
+            raise PythonTargetError(
+                f"{path}: BLOCKED: {getattr(owner, '__name__', owner)!r} has no callable {attribute!r}"
+            )
+        # In TOOLS too, every refusal would also be recorded as a tool call.
+        if any(getattr(tool[0], tool[1]) == function for tool in tools):
+            raise PythonTargetError(
+                f"{path}: {attribute!r} is in both TOOLS and BLOCKED; a refused call is not a "
+                "tool call, so keep it only in BLOCKED"
+            )
+        checked.append((owner, attribute))
+    return checked
 
 
 def load_python_target(path: str | Path) -> PythonTarget:
@@ -383,4 +529,5 @@ def load_python_target(path: str | Path) -> PythonTarget:
                                 f"use one of {sorted(CANONICAL_TOOLS)}")
 
     return PythonTarget(name=getattr(module, "NAME", path.stem), run_function=run_function,
-                        tools=tools, details=details, aliases=aliases)
+                        tools=tools, details=details, aliases=aliases,
+                        blocked=_load_blocked(path, getattr(module, "BLOCKED", None), tools))

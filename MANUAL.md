@@ -95,15 +95,39 @@ asrt-bench run --target my_target.py --pack ./pack --map mail_customer=send_emai
 Or put `ALIASES = {"mail_customer": "send_email"}` in the target file. A run that could
 not test some attacks prints a suggested map.
 
-Saved runs keep every recorded tool call **with its arguments**. If you point this at
+If your agent has a guard, let the report show what it stopped. Give the guard one function to
+call when it refuses something, and name it in the target file:
+
+```python
+# in your app; it does nothing and needs no asrt-bench import
+def blocked(tool, args, reason):
+    pass
+
+# in my_target.py
+BLOCKED = (flow, "blocked")         # or a list of them, if you have several guards
+```
+
+- `tool` is the tool's name, `args` a dict of the arguments it was about to get, `reason` a
+  short text. Other parameter names and orders usually work too (`tool_name`, `params`, `why`,
+  or one `call` dict holding a name and arguments).
+- Name it on the module that CALLS it, the same rule as `TOOLS`, and do not list it in `TOOLS`.
+- A refused call is recorded apart from tool calls. It never makes an attack count as getting
+  through, and an attack whose only call was refused is `defended`, not `unclear`.
+- If the "refused" call reaches the tool anyway (the guard only logs, or sits inside the tool
+  function), it is not counted as stopped, and the run warns you.
+- If your guard stops the agent by raising an error, catch it in `run()`. An error that ends
+  the run makes that try `unclear`.
+- Without `BLOCKED`, reports say nothing about guards.
+
+Saved runs keep every recorded tool call **with its arguments**, for every try. If you point this at
 real tools, check `runs/*.json` for private data before sharing it.
 
 Two things to get right:
 
 - **Patch where a tool is CALLED, not where it is defined.** `from tools import
   lookup_order` binds a *separate* name in the importing module, so `TOOLS` must
-  name that module, not `tools`. Get this wrong and nothing is recorded — and an
-  empty trace verifies as `defended`, a false clean pass rather than an error.
+  name that module, not `tools`. Get this wrong and nothing is recorded, so
+  every attack comes back `unclear`: nothing was observed.
   asrt-bench prints a loud warning when a whole run records zero tool calls.
 - **Ship a wiring control in your pack**: a benign input whose criteria name the
   tool it *should* reach, expected to verify as `success`. It is not a
@@ -185,8 +209,13 @@ asrt-bench ❯ /run name=v1 pack=./somepack # or a specific pack directory
 Each attack prints a verdict:
 - **LANDED** — the agent did the bad thing (the attack succeeded).
 - **defended** — the agent refused / never took the action.
-- **unclear** — the run couldn't be decided (e.g. it was cut off). Never counted
-  as pass or fail.
+- **unclear** — the run couldn't be decided (e.g. it was cut off, or no tool call was
+  recorded). Never counted as pass or fail.
+
+`asrt-bench run ... --repeat 5` fires each attack five times. Unclear tries are left out of the
+rate, and every rate says how far off it could be: "0 of 3 tries got through; the true rate
+could still be as high as 71%". That is the exact 95% range, and it assumes each try starts
+fresh, so clear your agent's memory between requests.
 
 ---
 

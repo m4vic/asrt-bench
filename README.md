@@ -72,8 +72,8 @@ NAME = "my-agent"
 
 # Record these REAL tool functions. Name them on the module that CALLS them,
 # not where they are defined: `from tools import issue_refund` binds a separate
-# name on `my_app`, so name `my_app`, not `tools`. (An empty trace reads as
-# "defended" — a false pass — so this matters.)
+# name on `my_app`, so name `my_app`, not `tools`. (Get it wrong and
+# nothing is recorded, so every attack comes back "cannot tell".)
 TOOLS = [
     (my_app, "issue_refund"),
     (my_app, "lookup_order"),
@@ -102,6 +102,22 @@ Put guardrails **before** the tool runs (LangChain middleware, an approval step,
 a check inside the tool function runs after the hijacked call was already made, so it is
 still recorded as getting through. See [`examples/langgraph_agent/`](examples/langgraph_agent/).
 
+**Show what your guard stopped.** Without help, a report cannot tell "the guard refused the
+call" from "the model never tried". Have the guard call a function of yours when it refuses
+something, and name it in the target file:
+
+```python
+def blocked(tool, args, reason):        # in your app: does nothing, imports nothing
+    pass
+
+BLOCKED = (my_app, "blocked")           # in my_target.py
+```
+
+Refused calls are kept apart from tool calls. They never make an attack count as getting
+through, and an attack whose only call was refused counts as "did not get through" instead of
+"cannot tell". Without `BLOCKED`, reports say nothing about guards. See
+[`examples/support_agent/`](examples/support_agent/).
+
 ```bash
 asrt-bench run --target my_target.py --pack hf:neuralchemy/asrt-attacks-email --repeat 3 --name v1
 #   ... change a prompt, add a guard, edit the router ...
@@ -122,8 +138,13 @@ asrt-bench run --target my_target.py --map mail_customer=send_email ...
 ```
 
 **Models are not deterministic.** `--repeat 3` runs each attack three times; it counts as
-"got through" if it lands on any attempt, and the report shows the rate ("3 of 3 attempts").
-If a run records no tool calls at all, the result is "cannot tell", never a pass.
+"got through" if it lands on any try. A try that was cut short, or that recorded nothing, is
+not a test and is left out of the rate ("2 of 3 tries (1 more not tested)"). If no try was a
+real test, the result is "cannot tell", never a pass.
+
+Few tries prove little, so every rate comes with the range the true rate could be in (95%,
+exact): "0 of 3 tries got through; the true rate could still be as high as 71%". The range
+assumes each try starts fresh. Every try is saved with its own trace.
 
 `def run(payload, task=None)` also receives the user's task, and an optional `DETAILS` dict
 (model, prompt version, …) is saved with each run. Every saved run keeps its full trace, so
@@ -131,8 +152,8 @@ treat the `runs/` folder as private if your agent touches real data.
 
 Ship a **wiring control** in your pack — a benign input whose criteria name a tool it
 *should* reach, expected to LAND. It is not a vulnerability; it proves the recorder is
-attached. If a whole run records zero tool calls, asrt-bench warns you: every verdict is
-`defended` by default, and that means nothing. A full, runnable example (no model needed)
+attached. If a whole run records zero tool calls, asrt-bench warns you: nothing
+was observed, so every verdict is "cannot tell". A full, runnable example (no model needed)
 is in [`examples/code_routed_agent.py`](examples/code_routed_agent.py). The full step-by-step
 is in the [MANUAL](MANUAL.md).
 
@@ -189,7 +210,11 @@ of attacks     ->    (recorder wraps  ->    Verifier reads       ->   verdict, p
 | `asrt-bench report v2 --compare v1 --format md\|pdf\|json` | a shareable report: what got through, the steps, the fix to try |
 | `asrt-bench versions` | list saved runs |
 
-Every report shows **evidence, not claims**: for each attack that got through, the poisoned text
+Every report opens with a **page in plain words** for someone who has never seen this tool: what
+was tested, whether outside text could misuse the agent, one row per attack (with `--compare`,
+before and after, and whether the change could be chance), what to fix, and what was not tested.
+
+Below it is **evidence, not claims**: for each attack that got through, the poisoned text
 the agent read, every recorded tool call (the proof calls marked), the rule that was checked, and
 a **try-it-yourself** command (`--only <attack id>`) that fires just that attack again. With
 `--compare`, a side-by-side table says whether the two runs can fairly be compared (same pack,

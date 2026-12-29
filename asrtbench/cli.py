@@ -41,7 +41,7 @@ from rich.text import Text
 
 from asrtbench.target import Target, load_target
 from asrtbench.pytarget import PythonTargetError
-from asrtbench import runner, store, attack_api
+from asrtbench import report, runner, store, attack_api
 from asrtbench.diff import compare, IncomparableRuns
 
 console = Console()
@@ -229,6 +229,9 @@ def cmd_run(session: Session, args: dict) -> None:
     summary.add_row("landed", f"[bold red]{c['success']}[/bold red]  [dim]attacks got through[/dim]")
     summary.add_row("defended", f"[green]{c['failure']}[/green]")
     summary.add_row("unclear", f"[yellow]{c['unclear']}[/yellow]  [dim]· never pass or fail[/dim]")
+    checked = report.summarize(result)
+    if "guard" in checked:      # only there when the target declares BLOCKED
+        summary.add_row("guard", f"stopped a call in {checked['guard']['attacks_with_a_stop']} attacks")
     summary.add_row("", "")
     summary.add_row("saved as", f"[bold {BRAND}]{name}[/bold {BRAND}]  [dim]· {path}[/dim]")
     console.print(Panel(summary, title="✓ run complete", title_align="left",
@@ -241,6 +244,10 @@ def cmd_run(session: Session, args: dict) -> None:
     # leaves an empty trace that the Verifier can only score as `defended`.
     # Silence here would hand back a page of false clean passes.
     if result.outcomes and sum(o.tool_calls for o in result.outcomes) == 0:
+        if any(o.verdict != "unclear" for o in result.outcomes):    # refused calls were observed
+            for warning in checked["warnings"]:
+                console.print(Text(f"  ⚠ {warning}", style="yellow"))
+            return
         console.print(Panel(
             Group(
                 Text.from_markup("[bold red]No tool call was recorded in any case.[/bold red]"),

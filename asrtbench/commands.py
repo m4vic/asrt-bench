@@ -98,6 +98,8 @@ def _run(args: argparse.Namespace) -> int:
         _print_json(summary)
     else:
         print(report.headline(summary))
+        for line in report.rate_lines(summary):
+            print(line)
         for warning in summary["warnings"]:
             print(f"warning: {warning}")
         if summary["suggested_map"]:

