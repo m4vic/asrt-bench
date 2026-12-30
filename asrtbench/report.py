@@ -414,6 +414,7 @@ def build(result: RunResult, *, name: str, previous: RunResult | None = None,
                                            and o.attack_id in {c.attack_id for c in d.newly_fixed}],
                   "cannot_tell": [c.attack_id for c in d.inconclusive],
                   "checks_broken": [c.attack_id for c in d.checks_broken],
+                  "not_tested": len(d.not_tested),
                   "still_get_through": len(d.stable_broken), "still_defended": len(d.stable_safe),
                   "setup": comparability(previous, result)}
 
@@ -502,6 +503,8 @@ def _change_lines(change: dict[str, Any]) -> list[str]:
                      f"{len(change['fixed_without_a_test'])}")
     if change["cannot_tell"]:
         lines.append(f"Cannot tell: {len(change['cannot_tell'])}")
+    if change["not_tested"]:
+        lines.append(f"Not tested, because the agent has no such tool: {change['not_tested']}")
     if change["checks_broken"]:
         lines.append(f"Harmless checks that passed before and do not now: {len(change['checks_broken'])}")
     return lines

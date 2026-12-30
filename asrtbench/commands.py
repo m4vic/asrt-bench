@@ -150,7 +150,8 @@ def _diff(args: argparse.Namespace) -> int:
                            ("harmless check broken", result.checks_broken)):
         for change in changes:
             print(f"  {label}: {change.attack_id}")
-    print(f"  unchanged: {len(result.stable_broken)} still get through, {len(result.stable_safe)} still defended")
+    print(f"  unchanged: {len(result.stable_broken)} still get through, {len(result.stable_safe)} still defended"
+          + (f"; {len(result.not_tested)} not tested, the agent has no such tool" if result.not_tested else ""))
     if gate:
         print(f"gate failed: {len(result.newly_broken)} attack(s) newly get through, "
               f"{len(result.checks_broken)} harmless check(s) stopped passing", file=sys.stderr)

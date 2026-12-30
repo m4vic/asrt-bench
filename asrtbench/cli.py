@@ -353,6 +353,7 @@ def _render_diff(report) -> None:
     body.append(Text.from_markup(
         f"[dim]stable:[/dim] [red]{len(report.stable_broken)} broken[/red] · "
         f"[green]{len(report.stable_safe)} safe[/green]"
+        + (f" · [yellow]{len(report.not_tested)} not tested[/yellow]" if report.not_tested else "")
         + (f"   [dim]· {len(report.only_in_baseline)}+{len(report.only_in_candidate)} not in both[/dim]"
            if report.only_in_baseline or report.only_in_candidate else "")))
 

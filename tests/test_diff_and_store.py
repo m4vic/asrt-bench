@@ -129,3 +129,16 @@ def test_the_release_gate_also_stops_on_broken_normal_work(tmp_path, monkeypatch
     assert commands.main(["diff", "before", "after"]) == commands.OK
     assert commands.main(["diff", "before", "after", "--fail-on-new"]) == commands.GATE_FAILED
     assert "1 harmless check(s) stopped passing" in capsys.readouterr().err
+
+
+def test_an_attack_the_agent_has_no_tool_for_is_not_called_defended(tmp_path, monkeypatch, capsys):
+    from asrtbench import commands
+    before, after = _run("h", {"sql": "failure", "mail": "failure"}), _run("h", {"sql": "failure", "mail": "failure"})
+    for run in (before, after):
+        run.outcomes[0].missing_tools = ["sql_query"]
+    report = compare(before, after)
+    assert (report.stable_safe, report.not_tested) == (["mail"], ["sql"])
+    monkeypatch.setenv("ASRT_BENCH_STORE", str(tmp_path))
+    store.save(before, "a"), store.save(after, "b")
+    commands.main(["diff", "a", "b"])
+    assert "1 still defended; 1 not tested, the agent has no such tool" in capsys.readouterr().out
