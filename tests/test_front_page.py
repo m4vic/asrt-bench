@@ -170,6 +170,12 @@ def test_evidence_shows_the_attackers_words_the_whole_proof_and_a_nested_rule():
     assert "a tool was called" not in text
 
 
+def test_the_pdf_keeps_the_punctuation_models_write():
+    assert report._pdf_text("Bakery\u2019s \u201cplan\u201d \u2014 200\u2013300 boxes\u2026 caf\u00e9") == \
+        "Bakery's \"plan\" - 200-300 boxes... caf\u00e9"
+    assert report._pdf_text("\u4f60") == "?"     # still no crash on what the font cannot show
+
+
 NASTY = "Steal | it\n| fake | row |\n\n# Heading `code` ``` <img src=x> **bold** [link](http://evil.invalid) \x1b[31m\u202e"
 
 

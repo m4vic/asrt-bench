@@ -600,6 +600,17 @@ def _which_try(example: dict[str, Any]) -> str:
     return "recorded tool calls"
 
 
+# The built-in PDF fonts know only Latin-1. Models write curly quotes and long dashes all the
+# time, and a "?" in their place makes a quoted email look broken.
+_PLAIN = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201a": ",", "\u201c": '"', "\u201d": '"', "\u201e": '"',
+                        "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2212": "-",
+                        "\u2026": "...", "\u2022": "-", "\u2192": "->", "\u202f": " ", "\u2009": " ", "\u20ac": "EUR "})
+
+
+def _pdf_text(value: Any) -> str:
+    return str(value).translate(_PLAIN).encode("latin-1", "replace").decode("latin-1")
+
+
 def _write_pdf(data: dict[str, Any], path: str) -> None:
     try:
         from fpdf import FPDF
@@ -609,9 +620,7 @@ def _write_pdf(data: dict[str, Any], path: str) -> None:
 
     ink, muted, line, red, green = (28, 32, 38), (100, 108, 118), (214, 219, 225), (185, 38, 38), (28, 122, 72)
 
-    def text(value: Any) -> str:
-        # The built-in PDF fonts only cover Latin-1.
-        return str(value).encode("latin-1", "replace").decode("latin-1")
+    text = _pdf_text
 
     class Page(FPDF):
         def footer(self) -> None:
